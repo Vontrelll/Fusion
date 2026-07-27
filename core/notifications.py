@@ -12,6 +12,190 @@ from .models import Notification, TeamEvent
 
 logger = logging.getLogger(__name__)
 
+# Official email chrome per notification kind (badge + accent + CTA).
+# Keys are notification_type, with optional overrides via extra_data.action / title prefix.
+_EMAIL_META = {
+    'team_event_invitation': {
+        'category_label': 'Events',
+        'badge_label': 'Event invitation',
+        'cta_label': 'Respond to invitation',
+        'accent': '#2563eb',
+        'badge_bg': '#eff6ff',
+        'badge_fg': '#1d4ed8',
+        'footer_hint': 'Open Fusion to accept or decline this invitation for your family.',
+    },
+    'team_event_updated': {
+        'category_label': 'Events',
+        'badge_label': 'Event update',
+        'cta_label': 'View event details',
+        'accent': '#2563eb',
+        'badge_bg': '#eff6ff',
+        'badge_fg': '#1d4ed8',
+        'footer_hint': 'Review the latest event details in your Fusion calendar.',
+    },
+    'team_event_canceled': {
+        'category_label': 'Events',
+        'badge_label': 'Event canceled',
+        'cta_label': 'Open calendar',
+        'accent': '#dc2626',
+        'badge_bg': '#fef2f2',
+        'badge_fg': '#b91c1c',
+        'footer_hint': 'This event is no longer on your schedule.',
+    },
+    'team_event_reminder': {
+        'category_label': 'Reminders',
+        'badge_label': 'Upcoming event',
+        'cta_label': 'View event',
+        'accent': '#7c3aed',
+        'badge_bg': '#f5f3ff',
+        'badge_fg': '#6d28d9',
+        'footer_hint': 'A quick reminder so your family stays on track.',
+    },
+    'roster_request': {
+        'category_label': 'Roster',
+        'badge_label': 'Roster update',
+        'cta_label': 'Review in Fusion',
+        'accent': '#0d9488',
+        'badge_bg': '#f0fdfa',
+        'badge_fg': '#0f766e',
+        'footer_hint': 'Roster changes affect who is listed on the team.',
+    },
+    'team_invite': {
+        'category_label': 'Teams',
+        'badge_label': 'Team invite',
+        'cta_label': 'Review team invite',
+        'accent': '#2563eb',
+        'badge_bg': '#eff6ff',
+        'badge_fg': '#1d4ed8',
+        'footer_hint': 'Respond to this team invite from your notifications.',
+    },
+    'parent_invite': {
+        'category_label': 'Family',
+        'badge_label': 'Parent invite',
+        'cta_label': 'Review family invite',
+        'accent': '#4f46e5',
+        'badge_bg': '#eef2ff',
+        'badge_fg': '#4338ca',
+        'footer_hint': 'Family invites let co-parents share kids and calendars.',
+    },
+    'family_join_request': {
+        'category_label': 'Family',
+        'badge_label': 'Join request',
+        'cta_label': 'Review join request',
+        'accent': '#4f46e5',
+        'badge_bg': '#eef2ff',
+        'badge_fg': '#4338ca',
+        'footer_hint': 'Approve or decline this request to join your family.',
+    },
+    'family_invitation': {
+        'category_label': 'Family',
+        'badge_label': 'Family invitation',
+        'cta_label': 'Open invite',
+        'accent': '#4f46e5',
+        'badge_bg': '#eef2ff',
+        'badge_fg': '#4338ca',
+        'footer_hint': 'Open Fusion to respond to this family invitation.',
+    },
+    'family_invite_accepted': {
+        'category_label': 'Family',
+        'badge_label': 'Invite accepted',
+        'cta_label': 'View family',
+        'accent': '#059669',
+        'badge_bg': '#ecfdf5',
+        'badge_fg': '#047857',
+        'footer_hint': 'Your family just grew — open Fusion for details.',
+    },
+    'family_invite_declined': {
+        'category_label': 'Family',
+        'badge_label': 'Invite declined',
+        'cta_label': 'Open notifications',
+        'accent': '#64748b',
+        'badge_bg': '#f1f5f9',
+        'badge_fg': '#475569',
+        'footer_hint': 'No further action is required unless you send a new invite.',
+    },
+    'general': {
+        'category_label': 'Account',
+        'badge_label': 'Notification',
+        'cta_label': 'Open Fusion',
+        'accent': '#2563eb',
+        'badge_bg': '#eff6ff',
+        'badge_fg': '#1d4ed8',
+        'footer_hint': 'Open Fusion for the full details.',
+    },
+    'account': {
+        'category_label': 'Account',
+        'badge_label': 'Account update',
+        'cta_label': 'Open account',
+        'accent': '#2563eb',
+        'badge_bg': '#eff6ff',
+        'badge_fg': '#1d4ed8',
+        'footer_hint': 'Account-related activity on your Fusion profile.',
+    },
+    'family': {
+        'category_label': 'Family',
+        'badge_label': 'Family update',
+        'cta_label': 'View family',
+        'accent': '#4f46e5',
+        'badge_bg': '#eef2ff',
+        'badge_fg': '#4338ca',
+        'footer_hint': 'Something changed in your family on Fusion.',
+    },
+    'personal_event_conflict': {
+        'category_label': 'Schedule',
+        'badge_label': 'Schedule conflict',
+        'cta_label': 'Resolve in Fusion',
+        'accent': '#d97706',
+        'badge_bg': '#fffbeb',
+        'badge_fg': '#b45309',
+        'footer_hint': 'A schedule conflict needs your attention.',
+    },
+}
+
+# Finer-grained styling when the same notification_type covers several product events.
+_ACTION_META_OVERRIDES = {
+    'accepted_by_parent': {
+        'badge_label': 'New attendance',
+        'cta_label': 'View attendance',
+        'accent': '#059669',
+        'badge_bg': '#ecfdf5',
+        'badge_fg': '#047857',
+        'footer_hint': 'A parent confirmed attendance for your event.',
+    },
+    'kid_backed_out': {
+        'badge_label': 'Attendance change',
+        'cta_label': 'View event',
+        'accent': '#d97706',
+        'badge_bg': '#fffbeb',
+        'badge_fg': '#b45309',
+        'footer_hint': 'A player is no longer attending this event.',
+    },
+    'unregistered_by_parent': {
+        'badge_label': 'Attendance change',
+        'cta_label': 'View event',
+        'accent': '#d97706',
+        'badge_bg': '#fffbeb',
+        'badge_fg': '#b45309',
+        'footer_hint': 'A parent removed player(s) from this event.',
+    },
+    'removed_by_parent': {
+        'badge_label': 'Roster change',
+        'cta_label': 'View team',
+        'accent': '#d97706',
+        'badge_bg': '#fffbeb',
+        'badge_fg': '#b45309',
+        'footer_hint': 'A parent removed a player from your team roster.',
+    },
+    'removed_by_owner': {
+        'badge_label': 'Removed from roster',
+        'cta_label': 'View teams',
+        'accent': '#dc2626',
+        'badge_bg': '#fef2f2',
+        'badge_fg': '#b91c1c',
+        'footer_hint': 'A team owner removed your player from the roster.',
+    },
+}
+
 
 def _user_owns_team_event(team_event, user):
     try:
@@ -48,10 +232,18 @@ def build_notification_url(notification, *, base_url=None):
         )
     elif ntype == 'roster_request':
         invite_id = extra.get('invite_id')
-        path = (
-            reverse('review_roster_request', args=[invite_id])
-            if invite_id else reverse('notifications')
-        )
+        action = extra.get('action')
+        if invite_id and action not in ('removed_by_parent', 'removed_by_owner'):
+            path = reverse('review_roster_request', args=[invite_id])
+        elif action == 'removed_by_owner':
+            path = reverse('parent_teams')
+        elif extra.get('team_id'):
+            try:
+                path = reverse('team_detail', args=[extra['team_id']])
+            except Exception:
+                path = reverse('notifications')
+        else:
+            path = reverse('notifications')
     elif ntype == 'team_invite':
         invite_id = extra.get('invite_id')
         path = (
@@ -64,6 +256,12 @@ def build_notification_url(notification, *, base_url=None):
             reverse('family_invite_response', args=[invite_id])
             if invite_id else reverse('notifications')
         )
+    elif ntype in ('family_invite_accepted', 'family_invite_declined'):
+        family_id = extra.get('family_id')
+        path = (
+            reverse('family_detail', args=[family_id])
+            if family_id else reverse('notifications')
+        )
     elif ntype == 'team_event_canceled':
         path = reverse('event_list')
     else:
@@ -71,6 +269,79 @@ def build_notification_url(notification, *, base_url=None):
 
     separator = '&' if '?' in path else '?'
     return f"{base}{path}{separator}read={notification.id}"
+
+
+def _recipient_display_name(user):
+    full = (user.get_full_name() or '').strip()
+    if full:
+        return full.split()[0]
+    return (user.username or 'there').strip() or 'there'
+
+
+def email_meta_for_notification(notification):
+    """Return branding fields for the official HTML/text email templates."""
+    ntype = notification.notification_type or 'general'
+    extra = notification.extra_data or {}
+    title = (notification.title or '').strip()
+
+    meta = dict(_EMAIL_META.get(ntype) or _EMAIL_META['general'])
+
+    action = extra.get('action')
+    if action and action in _ACTION_META_OVERRIDES:
+        meta.update(_ACTION_META_OVERRIDES[action])
+    else:
+        # Title-based overrides when action is not set (legacy rows).
+        lower_title = title.lower()
+        if ntype == 'team_event_updated' and lower_title.startswith('new attendance'):
+            meta.update(_ACTION_META_OVERRIDES['accepted_by_parent'])
+        elif ntype == 'team_event_updated' and lower_title.startswith('attendance change'):
+            meta.update(_ACTION_META_OVERRIDES['kid_backed_out'])
+        elif ntype == 'roster_request' and lower_title.startswith('roster request'):
+            meta.update({
+                'badge_label': 'Roster request',
+                'cta_label': 'Review request',
+                'footer_hint': 'A parent is waiting for your decision on this roster request.',
+            })
+        elif ntype == 'roster_request' and lower_title.startswith('roster change'):
+            meta.update(_ACTION_META_OVERRIDES['removed_by_parent'])
+        elif ntype == 'roster_request' and lower_title.startswith('removed from roster'):
+            meta.update(_ACTION_META_OVERRIDES['removed_by_owner'])
+        elif ntype == 'team_event_invitation' and lower_title.startswith('training'):
+            meta.update({
+                'badge_label': 'Training invitation',
+                'cta_label': 'Respond to training invite',
+                'footer_hint': 'Select which players will attend this training session.',
+            })
+
+    return meta
+
+
+def build_email_context(user, notification, *, action_url=None):
+    """Context dict shared by HTML and plain-text notification emails."""
+    base = getattr(settings, 'SITE_BASE_URL', 'https://fusionbeta.com').rstrip('/')
+    meta = email_meta_for_notification(notification)
+    url = action_url or build_notification_url(notification)
+    message = (notification.message or '').strip()
+    title = (notification.title or 'Fusion notification').strip()
+    preheader = message[:140] if message else title
+
+    return {
+        'title': title,
+        'message': message,
+        'action_url': url,
+        'preheader': preheader,
+        'recipient_name': _recipient_display_name(user),
+        'site_url': base,
+        'notifications_url': f"{base}{reverse('notifications')}",
+        'category_label': meta['category_label'],
+        'badge_label': meta['badge_label'],
+        'cta_label': meta['cta_label'],
+        'accent': meta['accent'],
+        'badge_bg': meta['badge_bg'],
+        'badge_fg': meta['badge_fg'],
+        'footer_hint': meta['footer_hint'],
+        'notification_type': notification.notification_type,
+    }
 
 
 def send_notification_email(user, notification):
@@ -84,11 +355,7 @@ def send_notification_email(user, notification):
         return False
 
     action_url = build_notification_url(notification)
-    context = {
-        'title': notification.title,
-        'message': notification.message,
-        'action_url': action_url,
-    }
+    context = build_email_context(user, notification, action_url=action_url)
     subject = f"Fusion: {notification.title}"
     text_body = render_to_string('core/notification_email.txt', context)
     html_body = render_to_string('core/notification_email.html', context)
@@ -116,6 +383,7 @@ def send_notification_email(user, notification):
             user.pk,
         )
         return False
+
 
 
 def notify_user(user, *, title, message, notification_type, extra_data=None):

@@ -1515,6 +1515,11 @@ class NotificationEmailTests(TestCase):
         self.assertEqual(mail.outbox[0].subject, "Fusion: Team Invite")
         self.assertIn("notify@example.com", mail.outbox[0].to)
         self.assertIn("fusionbeta.com", mail.outbox[0].body)
+        # Official branded HTML template
+        html = mail.outbox[0].alternatives[0][0]
+        self.assertIn("Review team invite", html)
+        self.assertIn("Family sports hub", html)
+        self.assertIn("Team invite", html)
 
     @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
     def test_notify_user_skips_email_when_user_has_no_email(self):
@@ -1573,6 +1578,26 @@ class NotificationEmailTests(TestCase):
             self.user.notifications.filter(notification_type='team_event_invitation').count(),
             1,
         )
+
+    @override_settings(
+        EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
+        SITE_BASE_URL='https://fusionbeta.com',
+    )
+    def test_owner_attendance_email_uses_new_attendance_branding(self):
+        from core.notifications import notify_user
+
+        notify_user(
+            self.user,
+            title="New Attendance: Practice",
+            message="2 kid(s) have been added to your team event 'Practice'.",
+            notification_type='team_event_updated',
+            extra_data={'team_event_id': 7, 'action': 'accepted_by_parent'},
+        )
+        html = mail.outbox[0].alternatives[0][0]
+        self.assertIn("New attendance", html)
+        self.assertIn("View attendance", html)
+        self.assertIn("#059669", html)
+        self.assertIn("Hi ", html)
 
 
 class SignupEmailTests(TestCase):
