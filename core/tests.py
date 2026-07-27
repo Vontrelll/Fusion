@@ -452,6 +452,79 @@ class TeamEventTests(TestCase):
         invitation.refresh_from_db()
         self.assertEqual(invitation.status, "accepted")
 
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+    def test_owner_receives_email_when_parent_accepts_team_event(self):
+        self.owner.email = "coach@example.com"
+        self.owner.save()
+
+        te = create_team_event(
+            "Practice", self.team, self.owner,
+            timezone.now() + timedelta(days=2),
+            timezone.now() + timedelta(days=2, hours=1),
+        )
+        invitation = TeamEventInvitation.objects.create(team_event=te, user=self.parent, status="pending")
+
+        mail.outbox.clear()
+        self.client.login(username="te_parent", password="testpass123")
+        resp = self.client.post(reverse("team_event_kid_selection", args=[invitation.id]), {
+            "kids": [str(self.kid.id)]
+        })
+        self.assertEqual(resp.status_code, 302)
+
+        owner_notifs = Notification.objects.filter(
+            user=self.owner,
+            notification_type='team_event_updated',
+            extra_data__team_event_id=te.id,
+        )
+        self.assertEqual(owner_notifs.count(), 1)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("coach@example.com", mail.outbox[0].to)
+        self.assertIn("New Attendance", mail.outbox[0].subject)
+
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+    def test_owner_receives_email_when_parent_accepts_after_prior_event_notification(self):
+        """Regression: deduped get_or_create used to skip email if owner already had a notif for this event."""
+        self.owner.email = "coach@example.com"
+        self.owner.save()
+
+        te = create_team_event(
+            "Practice", self.team, self.owner,
+            timezone.now() + timedelta(days=2),
+            timezone.now() + timedelta(days=2, hours=1),
+        )
+        invitation = TeamEventInvitation.objects.create(team_event=te, user=self.parent, status="pending")
+
+        # Simulate a prior owner notification for this event (e.g. parent backed out earlier)
+        Notification.objects.create(
+            user=self.owner,
+            title="Attendance Change",
+            message="TE Kid is no longer going to 'Practice'.",
+            notification_type='team_event_updated',
+            extra_data={'team_event_id': te.id, 'action': 'kid_backed_out'},
+        )
+
+        mail.outbox.clear()
+        self.client.login(username="te_parent", password="testpass123")
+        resp = self.client.post(reverse("team_event_kid_selection", args=[invitation.id]), {
+            "kids": [str(self.kid.id)]
+        })
+        self.assertEqual(resp.status_code, 302)
+
+        self.assertTrue(
+            TeamEventAttendance.objects.filter(team_event=te, kid=self.kid, status="accepted").exists()
+        )
+        self.assertEqual(
+            Notification.objects.filter(
+                user=self.owner,
+                notification_type='team_event_updated',
+                extra_data__team_event_id=te.id,
+            ).count(),
+            2,
+        )
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("coach@example.com", mail.outbox[0].to)
+        self.assertIn("New Attendance", mail.outbox[0].subject)
+
     def test_org_wide_training_invite_without_team(self):
         """Training with no team must not 500 when sending invites or viewing detail."""
         self.client.login(username="coach_te", password="testpass123")

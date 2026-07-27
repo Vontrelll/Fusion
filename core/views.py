@@ -3935,18 +3935,21 @@ def team_event_kid_selection(request, team_event_invitation_id):
                 auto_accepted_count += 1
 
         if auto_accepted_count > 0:
-            # Notify the owner about new attendances
-            owner = team_event.team.organization.owner
+            # Notify the owner about new attendances (always email; do not dedupe by event)
+            owner = _get_team_event_owner(team_event)
             if owner and owner != request.user:
-                notify_user_get_or_create(
+                notify_user(
                     user=owner,
+                    title=f"New Attendance: {team_event.name}",
+                    message=(
+                        f"{auto_accepted_count} kid(s) have been added to your team event "
+                        f"'{team_event.name}'."
+                    ),
                     notification_type='team_event_updated',
-                    extra_data__team_event_id=team_event.id,
-                    defaults={
-                        'title': f"New Attendance: {team_event.name}",
-                        'message': f"{auto_accepted_count} kid(s) have been added to your team event '{team_event.name}'.",
-                        'extra_data': {'team_event_id': team_event.id}
-                    }
+                    extra_data={
+                        'team_event_id': team_event.id,
+                        'action': 'accepted_by_parent',
+                    },
                 )
 
         if pending_kid_ids:
@@ -4135,19 +4138,20 @@ def replace_with_team_event(request, team_event_invitation_id, kid_id):
         defaults={'status': 'accepted'}
     )
 
-    # Notify the owner about the new attendance
-    owner = team_event.team.organization.owner
+    # Notify the owner about the new attendance (always email; do not dedupe by event)
+    owner = _get_team_event_owner(team_event)
     if owner and owner != request.user:
         kid_full_name = f"{chosen_kid.first_name} {chosen_kid.last_name}".strip()
-        notify_user_get_or_create(
+        notify_user(
             user=owner,
+            title=f"New Attendance: {team_event.name}",
+            message=f"{kid_full_name} has been added to your team event '{team_event.name}'.",
             notification_type='team_event_updated',
-            extra_data__team_event_id=team_event.id,
-            defaults={
-                'title': f"New Attendance: {team_event.name}",
-                'message': f"{kid_full_name} has been added to your team event '{team_event.name}'.",
-                'extra_data': {'team_event_id': team_event.id, 'kid_id': chosen_kid.id}
-            }
+            extra_data={
+                'team_event_id': team_event.id,
+                'kid_id': chosen_kid.id,
+                'action': 'accepted_by_parent',
+            },
         )
 
     kid_full_name = f"{chosen_kid.first_name} {chosen_kid.last_name}".strip()
