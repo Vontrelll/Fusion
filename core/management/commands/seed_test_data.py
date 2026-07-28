@@ -9,10 +9,13 @@ from django.utils import timezone
 from datetime import timedelta, date, datetime, time
 import random
 
-# Demo window: ~2 weeks past + ~3 weeks ahead (re-seed refreshes this range)
-PAST_DAYS = 14
-FUTURE_DAYS = 21
+# Demo window: ~1 month past + ~6 weeks ahead (re-seed refreshes this range)
+PAST_DAYS = 30
+FUTURE_DAYS = 45
 LIVE_EVENT_NAME = 'Happening Now Demo'
+# Prefer real demo accounts on live; fall back for older seeds
+OWNER_USERNAMES = ('anthony', 'onefit', 'Anthony')
+PARENT_USERNAMES = ('darvin', 'Darvin')
 
 TEAM_PROFILES = [
     (
@@ -134,31 +137,65 @@ SPORT_EVENT_NAMES = {
 }
 
 DARVIN_PERSONAL_EVENTS = [
+    # Near term
     ('Liam — Orthodontist Checkup', 'Maple Street Dental', 3, 15, 45, [0]),
     ('Mia — Piano Recital', 'Lincoln Arts Center', 8, 18, 0, [1]),
     ('Family — Grandparents Visit', 'Home', 11, 11, 0, [0, 1]),
     ('Liam — School Picture Day', 'Oakwood Elementary', 5, 8, 30, [0]),
     ('Vontrell Family BBQ', 'Backyard', 14, 16, 0, [0, 1]),
     ('Mia — Dentist Cleaning', 'Maple Street Dental', 18, 9, 0, [1]),
+    # Extra month of family calendar coverage
+    ('Liam — Soccer Skills Clinic', 'Community Rec Center', 22, 10, 0, [0]),
+    ('Mia — Dance Class Recital Rehearsal', 'Lincoln Arts Center', 25, 17, 0, [1]),
+    ('Family — Movie Night Out', 'City Center Cinemas', 28, 18, 30, [0, 1]),
+    ('Liam — Pediatric Wellness Visit', 'Family Care Pediatrics', 32, 14, 0, [0]),
+    ('Mia — Birthday Party (Friend)', 'Jump Zone', 35, 13, 0, [1]),
+    ('Family — Church Picnic', 'Riverside Park Pavilion', 38, 11, 0, [0, 1]),
+    ('Liam — Tutoring Session', 'Oakwood Library', 41, 16, 0, [0]),
+    ('Mia — Swim Lessons', 'Metro Aquatic Center', 44, 9, 30, [1]),
+    # Light past history
+    ('Family — Grocery Run & Errands', 'Home', -4, 10, 0, [0, 1]),
+    ('Liam — School Project Night', 'Home', -9, 18, 0, [0]),
+    ('Mia — Playdate', 'Neighbor House', -12, 15, 0, [1]),
+    ('Family — Sunday Brunch', 'Sunrise Cafe', -18, 11, 0, [0, 1]),
 ]
 
 
 class Command(BaseCommand):
-    help = 'Seeds comprehensive test data for demo purposes (owner: onefit, parent: darvin)'
+    help = 'Seeds comprehensive test data for demo purposes (owner: anthony/onefit, parent: darvin)'
+
+    def add_arguments(self, parser):
+        parser.add_argument(
+            '--owner',
+            default='',
+            help='Owner username (default: try anthony, then onefit).',
+        )
+        parser.add_argument(
+            '--parent',
+            default='',
+            help='Parent username (default: try darvin).',
+        )
 
     def handle(self, *args, **options):
         random.seed(42)
         self.stdout.write('Starting test data seed...')
 
-        try:
-            owner = User.objects.get(username='onefit')
-        except User.DoesNotExist:
-            self.stdout.write(self.style.ERROR('onefit user not found. Please ensure it exists.'))
+        owner = self._resolve_user(
+            options.get('owner'),
+            OWNER_USERNAMES,
+            role_hint='owner',
+        )
+        if owner is None:
+            self.stdout.write(self.style.ERROR(
+                'Owner user not found. Tried: '
+                + ', '.join(OWNER_USERNAMES)
+                + '. Pass --owner USERNAME if different.'
+            ))
             return
 
         if not owner.first_name:
-            owner.first_name = 'Jordan'
-            owner.last_name = 'Mercer'
+            owner.first_name = 'Anthony'
+            owner.last_name = owner.last_name or 'Owner'
             owner.save(update_fields=['first_name', 'last_name'])
 
         try:
@@ -169,17 +206,20 @@ class Command(BaseCommand):
                 owner=owner,
             )
 
-        org.name = 'Pinnacle Performance Academy'
+        if not org.name or org.name in ('Organization', 'My Organization'):
+            org.name = 'Pinnacle Performance Academy'
         org.description = (
             'Premier youth sports club serving families across the metro area. '
             'Basketball, soccer, and football programs from U8 through U14 with '
             'trained coaches, structured seasons, and tournament travel teams.'
         )
         org.save(update_fields=['name', 'description'])
-        self.stdout.write(f'Using org: {org.name}')
+        self.stdout.write(f'Using owner={owner.username} org={org.name}')
 
         teams = self._ensure_teams(org)
-        parent_user, darvin_kid1, darvin_kid2 = self._ensure_darvin_family()
+        parent_user, darvin_kid1, darvin_kid2 = self._ensure_darvin_family(
+            preferred_username=options.get('parent') or '',
+        )
         created_kids = self._ensure_demo_families(teams, darvin_kid1, darvin_kid2)
         self._assign_darvin_rosters(parent_user, darvin_kid1, darvin_kid2, teams)
         self._seed_schedule(org, owner, teams, created_kids)
@@ -195,10 +235,30 @@ class Command(BaseCommand):
 
         self.stdout.write(self.style.SUCCESS(
             f'Seed complete! {team_count} teams, {player_count} roster entries, '
-            f'{team_events} team events, {trainings} training sessions.'
+            f'{team_events} team events, {trainings} training sessions. '
+            f'Window: {PAST_DAYS} days past + {FUTURE_DAYS} days ahead.'
         ))
-        self.stdout.write('Owner login: onefit / (your existing password)')
-        self.stdout.write('Parent login: darvin / (your existing password)')
+        self.stdout.write(f'Owner login: {owner.username} / (your existing password)')
+        self.stdout.write(f'Parent login: {parent_user.username} / (your existing password)')
+
+    def _resolve_user(self, preferred, candidates, role_hint=''):
+        names = []
+        if preferred:
+            names.append(preferred)
+        names.extend(candidates)
+        seen = set()
+        for name in names:
+            key = (name or '').strip()
+            if not key or key.lower() in seen:
+                continue
+            seen.add(key.lower())
+            user = User.objects.filter(username__iexact=key).first()
+            if user:
+                return user
+        # Last resort: first owner-profile user if looking for owner
+        if role_hint == 'owner':
+            return User.objects.filter(profile__role='owner').order_by('id').first()
+        return None
 
     def _ensure_teams(self, org):
         teams = []
@@ -230,16 +290,19 @@ class Command(BaseCommand):
             teams.append(team)
         return teams
 
-    def _ensure_darvin_family(self):
-        try:
-            parent_user = User.objects.get(username='darvin')
-        except User.DoesNotExist:
+    def _ensure_darvin_family(self, preferred_username=''):
+        parent_user = self._resolve_user(preferred_username, PARENT_USERNAMES, role_hint='parent')
+        if parent_user is None:
             parent_user = User.objects.create_user(
                 'darvin', 'darvinvontrell@gmail.com', 'testpass123',
             )
+            Profile.objects.get_or_create(
+                user=parent_user,
+                defaults={'role': 'parent', 'email_verified': True},
+            )
 
-        parent_user.first_name = 'Darvin'
-        parent_user.last_name = 'Vontrell'
+        parent_user.first_name = parent_user.first_name or 'Darvin'
+        parent_user.last_name = parent_user.last_name or 'Vontrell'
         parent_user.save(update_fields=['first_name', 'last_name'])
 
         parent_profile, _ = Profile.objects.get_or_create(
