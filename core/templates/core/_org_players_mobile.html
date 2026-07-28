@@ -45,11 +45,15 @@
                     </span>
                 </div>
             </div>
-            <a href="{% url 'owner_remove_kid_from_team' reg.team_membership.team.id reg.kid.id %}"
-               onclick="return confirm('Remove {{ reg.kid.first_name }} from {{ reg.team_membership.team.name }}?');"
-               class="text-xs font-medium text-red-500 hover:text-red-600 px-2 py-1 rounded-lg hover:bg-red-50 transition whitespace-nowrap flex-shrink-0 mt-0.5">
-                Remove
-            </a>
+            <form method="post" action="{% url 'owner_remove_kid_from_team' reg.team_membership.team.id reg.kid.id %}"
+                  onsubmit="return confirm('Remove {{ reg.kid.first_name }} from {{ reg.team_membership.team.name }}?');"
+                  class="flex-shrink-0 mt-0.5">
+                {% csrf_token %}
+                <button type="submit"
+                        class="text-xs font-medium text-red-500 hover:text-red-600 px-2 py-1 rounded-lg hover:bg-red-50 transition whitespace-nowrap">
+                    Remove
+                </button>
+            </form>
         </div>
     </div>
     {% empty %}

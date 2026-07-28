@@ -217,11 +217,14 @@
                                                 <div class="mt-0.5">Joined {{ reg.created_at|date:"M j, Y" }}</div>
                                             </div>
                                             <div class="col-span-1 flex justify-end">
-                                                <a href="{% url 'owner_remove_kid_from_team' reg.team_membership.team.id reg.kid.id %}"
-                                                   onclick="return confirm('Remove {{ reg.kid.first_name }} from {{ reg.team_membership.team.name }}?');"
-                                                   class="text-[10px] font-semibold text-red-500 hover:text-red-600 px-2 py-1 rounded-lg hover:bg-red-50 transition whitespace-nowrap">
-                                                    Remove
-                                                </a>
+                                                <form method="post" action="{% url 'owner_remove_kid_from_team' reg.team_membership.team.id reg.kid.id %}"
+                                                      onsubmit="return confirm('Remove {{ reg.kid.first_name }} from {{ reg.team_membership.team.name }}?');">
+                                                    {% csrf_token %}
+                                                    <button type="submit"
+                                                            class="text-[10px] font-semibold text-red-500 hover:text-red-600 px-2 py-1 rounded-lg hover:bg-red-50 transition whitespace-nowrap">
+                                                        Remove
+                                                    </button>
+                                                </form>
                                             </div>
                                         </div>
                                     </div>

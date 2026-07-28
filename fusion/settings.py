@@ -10,8 +10,25 @@ load_dotenv()
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# DEBUG must be defined before Sentry and other production checks
-DEBUG = os.getenv('DEBUG', 'True').lower() in ('true', '1', 'yes')
+# DEBUG must be defined before Sentry and other production checks.
+# Explicit DEBUG wins. On known production hosts without DEBUG set, default False.
+# Local/dev without DEBUG still defaults True for convenience.
+_debug_env = os.getenv('DEBUG')
+_on_hosted_platform = bool(
+    os.getenv('RAILWAY_ENVIRONMENT')
+    or os.getenv('RAILWAY_SERVICE_NAME')
+    or os.getenv('DYNO')
+    or os.getenv('K_SERVICE')
+)
+if _debug_env is None:
+    DEBUG = not _on_hosted_platform
+else:
+    DEBUG = _debug_env.lower() in ('true', '1', 'yes')
+if _on_hosted_platform and DEBUG and os.getenv('ALLOW_DEBUG_ON_HOSTED', '').lower() not in ('true', '1', 'yes'):
+    raise ValueError(
+        "DEBUG=True is not allowed on hosted platforms without ALLOW_DEBUG_ON_HOSTED=true. "
+        "Set DEBUG=False in production."
+    )
 
 # ==================== SENTRY (only in production) ====================
 SENTRY_DSN = os.getenv('SENTRY_DSN')
@@ -225,10 +242,20 @@ LOGIN_URL = 'login'
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # ==================== AUTHENTICATION BACKENDS ====================
-AUTHENTICATION_BACKENDS = [
-    'django.contrib.auth.backends.ModelBackend',
-    'axes.backends.AxesStandaloneBackend',
-]
+# Axes first in production so lockouts are enforced before ModelBackend.
+# During `manage.py test`, ModelBackend stays first so Django's test client.login works
+# (AxesStandaloneBackend requires a request, which client.login does not pass).
+import sys as _sys
+if 'test' in _sys.argv:
+    AUTHENTICATION_BACKENDS = [
+        'django.contrib.auth.backends.ModelBackend',
+        'axes.backends.AxesStandaloneBackend',
+    ]
+else:
+    AUTHENTICATION_BACKENDS = [
+        'axes.backends.AxesStandaloneBackend',
+        'django.contrib.auth.backends.ModelBackend',
+    ]
 
 # ==================== LOGGING ====================
 LOGGING = {

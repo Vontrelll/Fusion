@@ -44,13 +44,14 @@
 
         <!-- Action Buttons -->
         <div class="space-y-4">
-            <!-- Accept Button -->
-            <a href="{% url 'accept_team_invite' invite.id %}" 
-               class="block w-full text-center bg-blue-600 hover:bg-blue-700 text-white font-semibold py-4 rounded-2xl transition text-lg">
-                ✅ Accept Invite & Select Kids
-            </a>
+            <form method="post" action="{% url 'accept_team_invite' invite.id %}">
+                {% csrf_token %}
+                <button type="submit"
+                        class="w-full text-center bg-blue-600 hover:bg-blue-700 text-white font-semibold py-4 rounded-2xl transition text-lg">
+                    ✅ Accept Invite & Select Kids
+                </button>
+            </form>
 
-            <!-- Decline Button -->
             <form method="post" action="{% url 'decline_invite' invite.id %}">
                 {% csrf_token %}
                 <button type="submit"

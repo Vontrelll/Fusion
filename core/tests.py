@@ -718,7 +718,7 @@ class ConflictResolutionTests(TestCase):
         })
 
         # Now replace
-        replace_resp = self.client.get(
+        replace_resp = self.client.post(
             reverse("replace_with_team_event", args=[invitation.id, self.kid1.id])
         )
         self.assertEqual(replace_resp.status_code, 302)
@@ -756,7 +756,7 @@ class ConflictResolutionTests(TestCase):
             "kids": [str(self.kid1.id)]
         })
 
-        self.client.get(reverse("replace_with_team_event", args=[invitation.id, self.kid1.id]))
+        self.client.post(reverse("replace_with_team_event", args=[invitation.id, self.kid1.id]))
 
         personal.refresh_from_db()
         self.assertNotIn(self.kid1, personal.kids.all())
@@ -785,7 +785,7 @@ class ConflictResolutionTests(TestCase):
             "kids": [str(self.kid1.id)]
         })
 
-        self.client.get(reverse("replace_with_team_event", args=[invitation.id, self.kid1.id]))
+        self.client.post(reverse("replace_with_team_event", args=[invitation.id, self.kid1.id]))
 
         # Prior attendance flipped to declined
         old_att = TeamEventAttendance.objects.get(team_event=first_te, kid=self.kid1)
@@ -815,7 +815,7 @@ class ConflictResolutionTests(TestCase):
         })
 
         # Decline / keep current
-        resp = self.client.get(
+        resp = self.client.post(
             reverse("decline_team_event_invite", args=[invitation.id, self.kid1.id])
         )
         self.assertEqual(resp.status_code, 302)
@@ -856,7 +856,7 @@ class ConflictResolutionTests(TestCase):
         ).exists())
 
         # Resolve the remaining (kid1) by replacing
-        self.client.get(reverse("replace_with_team_event", args=[invitation.id, self.kid1.id]))
+        self.client.post(reverse("replace_with_team_event", args=[invitation.id, self.kid1.id]))
 
         self.assertTrue(TeamEventAttendance.objects.filter(
             team_event=team_ev, kid=self.kid1, status="accepted"
@@ -966,6 +966,29 @@ class AccountDeletionTests(TestCase):
 
         fam.refresh_from_db()
         self.assertEqual(fam.created_by, other)  # transferred
+
+    def test_parent_deletion_transfers_kids_to_co_parent(self):
+        creator, cprof = create_parent_user("kid_owner")
+        fam = create_family("SharedKidsFam", creator)
+        cprof.family = fam
+        cprof.save()
+
+        other, oprof = create_parent_user("co_parent")
+        oprof.family = fam
+        oprof.save()
+
+        kid = create_kid("Shared", "Kid", fam, creator)
+
+        self.client.login(username="kid_owner", password="testpass123")
+        self.client.post(reverse("delete_account"), {
+            "password": "testpass123",
+            "confirm_text": "DELETE",
+        })
+
+        self.assertFalse(User.objects.filter(username="kid_owner").exists())
+        kid.refresh_from_db()
+        self.assertEqual(kid.parent_id, other.id)
+        self.assertEqual(kid.family_id, fam.id)
 
     def test_owner_account_deletion_deletes_org_teams_team_events_but_preserves_other_families_kids(self):
         owner, _ = create_owner_user("bigowner")
@@ -1256,7 +1279,7 @@ class TeamEventUpdateReviewTests(TestCase):
         ).update(needs_review=True)
 
         self.client.login(username="update_parent", password="testpass123")
-        resp = self.client.get(reverse("keep_team_event_update", args=[self.team_event.id]))
+        resp = self.client.post(reverse("keep_team_event_update", args=[self.team_event.id]))
         self.assertEqual(resp.status_code, 302)
 
         att = TeamEventAttendance.objects.get(team_event=self.team_event, kid=self.kid)
@@ -1264,7 +1287,7 @@ class TeamEventUpdateReviewTests(TestCase):
 
     def test_remove_attendance_after_update(self):
         self.client.login(username="update_parent", password="testpass123")
-        resp = self.client.get(reverse("remove_team_event_attendance", args=[self.team_event.id]))
+        resp = self.client.post(reverse("remove_team_event_attendance", args=[self.team_event.id]))
         self.assertEqual(resp.status_code, 302)
         self.assertFalse(
             TeamEventAttendance.objects.filter(team_event=self.team_event, kid=self.kid).exists()
@@ -1356,7 +1379,7 @@ class SecurityIDORTests(TestCase):
 
     def test_owner_cannot_invite_to_another_owners_team(self):
         self.client.login(username="owner_a", password="testpass123")
-        resp = self.client.get(
+        resp = self.client.post(
             reverse("team_invite_to_parent", args=[self.team2.id, "parent_b"])
         )
         self.assertEqual(resp.status_code, 302)
@@ -2104,3 +2127,68 @@ class SecurityHardeningTests(TestCase):
             "timezone": "America/Chicago",
         })
         self.assertEqual(resp.status_code, 429)
+
+
+class SafeMVPSecurityTests(TestCase):
+    """Regression tests for safe-MVP hardening (POST-only mutations, roster IDOR)."""
+
+    def test_mutating_endpoints_reject_get(self):
+        parent, profile = create_parent_user("post_only_parent")
+        fam = create_family("Post Only Fam", parent)
+        profile.family = fam
+        profile.save()
+        kid = create_kid("Post", "Kid", fam, parent)
+        owner, _ = create_owner_user("post_only_owner")
+        org = create_org("Post Org", owner)
+        team = create_team("Post Team", org)
+        te = create_team_event(
+            "Post Event", team, owner,
+            timezone.now() + timedelta(days=3),
+            timezone.now() + timedelta(days=3, hours=1),
+        )
+        invitation = TeamEventInvitation.objects.create(
+            team_event=te, user=parent, status="pending"
+        )
+
+        self.client.login(username="post_only_parent", password="testpass123")
+        for url in (
+            reverse("replace_with_team_event", args=[invitation.id, kid.id]),
+            reverse("decline_team_event_invite", args=[invitation.id, kid.id]),
+            reverse("keep_team_event_update", args=[te.id]),
+            reverse("remove_team_event_attendance", args=[te.id]),
+            reverse("remove_kid_from_team", args=[team.id, kid.id]),
+        ):
+            resp = self.client.get(url)
+            self.assertEqual(resp.status_code, 405, msg=f"Expected 405 for GET {url}")
+
+    def test_roster_request_ignores_foreign_kid_ids(self):
+        parent_a, pa = create_parent_user("roster_a")
+        parent_b, pb = create_parent_user("roster_b")
+        fam_a = create_family("Roster Fam A", parent_a)
+        fam_b = create_family("Roster Fam B", parent_b)
+        pa.family = fam_a
+        pa.save()
+        pb.family = fam_b
+        pb.save()
+        kid_a = create_kid("Own", "Kid", fam_a, parent_a)
+        kid_b = create_kid("Foreign", "Kid", fam_b, parent_b)
+
+        owner, _ = create_owner_user("roster_owner")
+        org = create_org("Roster Org", owner)
+        team = create_team("Roster Team", org)
+
+        self.client.login(username="roster_a", password="testpass123")
+        resp = self.client.post(reverse("parent_to_team_request", args=[team.id]), {
+            "kids": [str(kid_a.id), str(kid_b.id)],
+        })
+        self.assertEqual(resp.status_code, 302)
+
+        invite = Invite.objects.filter(
+            team=team, sender=parent_a, invite_type="team_join_request"
+        ).first()
+        self.assertIsNotNone(invite)
+        requested_ids = set(
+            RosterRequestKid.objects.filter(invite=invite).values_list("kid_id", flat=True)
+        )
+        self.assertEqual(requested_ids, {kid_a.id})
+        self.assertNotIn(kid_b.id, requested_ids)

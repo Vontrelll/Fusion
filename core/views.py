@@ -1,6 +1,7 @@
 from django.shortcuts import render, redirect
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
+from django.views.decorators.http import require_POST
 from .models import (
     Kid, Event, Family, Invite, PlayerRegistration, Team, TeamEventInvitation,
     TeamMembership, Profile, Organization, TeamEvent, TeamEventAttendance,
@@ -18,6 +19,7 @@ from django.contrib import messages
 from django.contrib.auth.forms import PasswordChangeForm
 from django.contrib.auth import update_session_auth_hash
 from django.contrib.auth.models import User  # for family transfer logic in deletion (safe read)
+from django.db import transaction
 from core.forms import (
     CustomUserCreationForm,
     OrganizationForm,
@@ -825,19 +827,15 @@ def edit_event(request, event_id):
 
 
 @login_required
-@login_required
 def edit_team_event(request, event_id):
     profile = _safe_get_user_profile(request)
     if not profile or profile.role != "owner":
         messages.error(request, 'You do not have permission to edit this event.')
         return redirect('dashboard')
 
-    # Hardened lookup: only events belonging to this owner's teams (prevents other owners editing via ID guess)
+    # Team-linked events or org-wide training created by this owner
     try:
-        team_event = TeamEvent.objects.get(
-            id=event_id,
-            team__organization__owner=request.user
-        )
+        team_event = _owner_team_event_queryset(request.user).get(id=event_id)
     except TeamEvent.DoesNotExist:
         messages.error(request, "This team event does not exist or you do not have access.")
         return redirect('event_list')
@@ -852,12 +850,6 @@ def edit_team_event(request, event_id):
         description = request.POST.get('description')
         team_id = request.POST.get('team')
 
-        try:
-            team = Team.objects.get(id=team_id, organization__owner=request.user)
-        except Team.DoesNotExist:
-            messages.error(request, 'Selected team does not exist or is not yours.')
-            return redirect('edit_team_event', event_id=event_id)
-
         #CONVERTING STRINGS INTO TIMEZONE-AWARE DATEANDTIME
         try:
             start_time = timezone.make_aware(datetime.fromisoformat(start_time_str))
@@ -869,7 +861,23 @@ def edit_team_event(request, event_id):
 
         if start_time > end_time:
             messages.error(request, "End time must be after start time.")
-            return redirect('add_team_event')
+            return redirect('edit_team_event', event_id=event_id)
+
+        # Preserve or update event type (team vs training)
+        new_event_type = request.POST.get('event_type')
+        if new_event_type in ('team', 'training'):
+            team_event.event_type = new_event_type
+
+        team = None
+        if team_id:
+            try:
+                team = Team.objects.get(id=team_id, organization__owner=request.user)
+            except Team.DoesNotExist:
+                messages.error(request, 'Selected team does not exist or is not yours.')
+                return redirect('edit_team_event', event_id=event_id)
+        elif team_event.event_type != 'training':
+            messages.error(request, 'Team events must be linked to a team.')
+            return redirect('edit_team_event', event_id=event_id)
 
         team_event.name = name
         team_event.start_time = start_time
@@ -878,14 +886,9 @@ def edit_team_event(request, event_id):
         team_event.description = description
         team_event.team = team
 
-        # Preserve or update event type (team vs training)
-        new_event_type = request.POST.get('event_type')
-        if new_event_type in ('team', 'training'):
-            team_event.event_type = new_event_type
-
-        if has_conflict(team_event, team=team):
+        if team and has_conflict(team_event, team=team):
             messages.error(request, "Time conflict detected with another team event.")
-            return redirect('edit_event', event_id=event_id) 
+            return redirect('edit_team_event', event_id=event_id)
 
         team_event.save()
 
@@ -1218,14 +1221,9 @@ def review_team_event_update(request, event_id):
 
 #WHEN PARENTS DECIDE TO KEEP OR DELETE THE TEAM AFTER AN UPDATE TO AN EVENT 
 @login_required
+@require_POST
 def keep_team_event_update(request, event_id):
-    """Parent chooses to keep the updated team event"""
-    # Mark specific notif if link had ?read (in addition to mass mark below)
-    # If ?read present, this returns redirect to clean URL (no ?read)
-    response = _mark_notification_as_read(request)
-    if response:
-        return response
-
+    """Parent chooses to keep the updated team event (POST only)."""
     try:
         event = TeamEvent.objects.get(id=event_id)
         
@@ -1253,13 +1251,9 @@ def keep_team_event_update(request, event_id):
 
 
 @login_required
+@require_POST
 def remove_team_event_attendance(request, event_id):
-    """Parent chooses to remove the team event from their calendar (self-unregister)."""
-    # If ?read present, this returns redirect to clean URL (no ?read)
-    response = _mark_notification_as_read(request)
-    if response:
-        return response
-
+    """Parent chooses to remove the team event from their calendar (POST only)."""
     profile = _safe_get_user_profile(request)
     user_family = profile.family
     try:
@@ -1371,18 +1365,19 @@ def delete_event(request, event_id=None, attendance_id=None, team_event_id=None)
     elif team_event_id:
         profile = _safe_get_user_profile(request)
         try:
-            team_event = TeamEvent.objects.get(
-                id=team_event_id,
-                team__organization__owner=request.user
-            )
+            team_event = _owner_team_event_queryset(request.user).get(id=team_event_id)
         except TeamEvent.DoesNotExist:
             messages.error(request, "Team event not found.")
             return redirect('event_list')
 
         if request.method == "POST":
             event_name = team_event.name
-            team_name = team_event.team.name
-            org_name = team_event.team.organization.name
+            if team_event.team_id:
+                team_name = team_event.team.name
+                org_name = team_event.team.organization.name
+                scope_label = f"{team_name} ({org_name})"
+            else:
+                scope_label = "your organization"
 
             # Notify unique parents only (one notification per family/parent, even if multiple kids)
             # This fixes the duplicate notification bug (e.g. 3 kids -> 3 identical notifs)
@@ -1398,7 +1393,7 @@ def delete_event(request, event_id=None, attendance_id=None, team_event_id=None)
 
             for parent, kid_names in parent_to_kids.items():
                 kids_str = ", ".join(kid_names)
-                message = f"The event '{event_name}' for {team_name} ({org_name}) has been canceled by the organizer."
+                message = f"The event '{event_name}' for {scope_label} has been canceled by the organizer."
                 if kids_str:
                     message += f" This affects: {kids_str}."
                 notify_user(
@@ -2201,8 +2196,9 @@ def parent_teams(request):
 
 
 @login_required
+@require_POST
 def remove_kid_from_team(request, team_id, kid_id):
-    """Parent removes one of their kids from a team's roster (unregister from team)."""
+    """Parent removes one of their kids from a team's roster (POST only)."""
     profile = _safe_get_user_profile(request)
     if profile.role != "parent":
         messages.error(request, "This page is for parents only.")
@@ -2354,8 +2350,9 @@ def join_family(request):
 
 
 @login_required
-@login_required
+@require_POST
 def accept_family_invite(request, invite_id):
+    """Accept a family invite/request (POST only)."""
     try:
         invite = Invite.objects.get(
             id=invite_id,
@@ -2388,7 +2385,7 @@ def accept_family_invite(request, invite_id):
         messages.info(request, "You were already a member of this family.")
         return redirect('family_detail', family_id=invite.family.id)
 
-    if invite.invite_type == "family_join_request" and sender_in_family:
+    if invite.invite_type in ("family_join_request", "join_request") and sender_in_family:
         invite.delete()
         messages.info(request, "This parent is already a member of the family.")
         return redirect('family_detail', family_id=invite.family.id)
@@ -2398,7 +2395,7 @@ def accept_family_invite(request, invite_id):
         sender_profile.family = invite.family
         sender_profile.save()
 
-    elif invite.invite_type == "sent_invite":
+    elif invite.invite_type in ("sent_invite", "family_sent_invite"):
         receiver_profile.family = invite.family
         receiver_profile.save()
 
@@ -2411,7 +2408,7 @@ def accept_family_invite(request, invite_id):
     invite.save()
     messages.success(request, "Invite accepted successfully!")
 
-    if invite.invite_type in ("sent_invite", "join_request", "family_join_request"):
+    if invite.invite_type in ("sent_invite", "family_sent_invite", "join_request", "family_join_request"):
         if invite.invite_type in ("join_request", "family_join_request"):
             title = f"Join Request Accepted - {invite.family.family_name}"
             message = f"{request.user.get_full_name() or request.user.username} accepted your request to join {invite.family.family_name}."
@@ -2434,7 +2431,9 @@ def accept_family_invite(request, invite_id):
     return redirect('family_detail', family_id=invite.family.id)
 
 @login_required
+@require_POST
 def accept_team_invite(request, invite_id):
+    """Accept a team roster invite (POST only). Join-request review redirects to review page."""
     try:
         invite = Invite.objects.get(
             id=invite_id,
@@ -2470,18 +2469,17 @@ def accept_team_invite(request, invite_id):
         messages.error(request, "Invalid invite type for team acceptance.")
         return redirect('notifications')
 
-    
-
-
 
 @login_required
+@require_POST
 def decline_invite(request, invite_id):
-    invite = Invite.objects.get(id=invite_id)
+    """Decline a pending invite (POST only)."""
+    try:
+        invite = Invite.objects.get(id=invite_id, receiver=request.user)
+    except Invite.DoesNotExist:
+        messages.error(request, "This invite does not exist or has expired.")
+        return redirect('notifications')
 
-    if invite.receiver != request.user:
-        messages.error(request, "You are not authorized to decline this invite.")
-        return redirect('dashboard')
-    
     # Clean up roster request notifications when owner declines a parent-to-team request
     if invite.invite_type == "team_join_request":
         roster_notifs = Notification.objects.filter(
@@ -2495,7 +2493,7 @@ def decline_invite(request, invite_id):
                 notif.save()
 
     # Notify the original sender for family invites before deleting
-    if invite.family and invite.invite_type in ("sent_invite", "join_request", "family_join_request"):
+    if invite.family and invite.invite_type in ("sent_invite", "family_sent_invite", "join_request", "family_join_request"):
         if invite.invite_type in ("join_request", "family_join_request"):
             title = f"Join Request Declined - {invite.family.family_name}"
             message = f"{request.user.get_full_name() or request.user.username} declined your request to join {invite.family.family_name}."
@@ -2595,7 +2593,9 @@ def invite_parent(request, family_id):
     return render(request, "core/invite_parent.html")
 
 @login_required
+@require_POST
 def team_invite_to_parent(request, team_id, username):
+    """Owner sends a team roster invite to a parent (POST only)."""
     if _get_user_role(request) != "owner":
         messages.error(request, "You are not authorized to send this invite.")
         return redirect('dashboard')
@@ -2766,6 +2766,21 @@ def parent_to_team_request(request, team_id):
             messages.error(request, "Please select at least one kid for the roster request.")
             return redirect('select_kids_for_team_join_request', team_id=team.id)
 
+        # Only accept kid IDs that belong to this parent and are eligible for this team
+        eligible_id_set = set(eligible_kids.values_list('id', flat=True))
+        valid_kid_ids = []
+        for raw_id in selected_kid_ids:
+            try:
+                kid_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if kid_id in eligible_id_set:
+                valid_kid_ids.append(kid_id)
+
+        if not valid_kid_ids:
+            messages.error(request, "Invalid kid selection for this team.")
+            return redirect('select_kids_for_team_join_request', team_id=team.id)
+
         # Create the join request
         invite = Invite.objects.create(
             team=team,
@@ -2776,10 +2791,10 @@ def parent_to_team_request(request, team_id):
             extra_data={}  # keep empty
         )
 
-        # Store the requested kids
+        # Store only ownership-validated kids (prevents child PII IDOR to coaches)
         RosterRequestKid.objects.bulk_create([
-            RosterRequestKid(invite=invite, kid_id=int(kid_id))
-            for kid_id in selected_kid_ids
+            RosterRequestKid(invite=invite, kid_id=kid_id)
+            for kid_id in valid_kid_ids
         ])
 
         messages.success(request, 'Roster request sent. The team owner will review your request.')
@@ -3513,8 +3528,9 @@ def team_list(request):
 
 
 @login_required
+@require_POST
 def owner_remove_kid_from_team(request, team_id, kid_id):
-    """Owner removes a kid from one of their team's roster."""
+    """Owner removes a kid from one of their team's roster (POST only)."""
     profile = _safe_get_user_profile(request)
     if profile.role != "owner":
         messages.error(request, "This page is for owners only.")
@@ -3761,12 +3777,9 @@ def select_kids_for_team_roster(request, invite_id):
     return render(request, "core/select_kids_for_team_roster.html", context)
 
 @login_required
+@require_POST
 def decline_team_event_invite(request, team_event_invitation_id, kid_id):
-    """Skip a specific kid (create/update declined attendance).
-    Used from the conflict resolution screen for kids that have conflicts.
-    Keeps the original family event (does not replace).
-    Prunes from pending, and on final kid finalizes invitation.status.
-    """
+    """Skip a specific kid (POST only). Keeps the original family event."""
     try:
         invitation = TeamEventInvitation.objects.get(id=team_event_invitation_id)
         team_event = invitation.team_event
@@ -3869,10 +3882,19 @@ def team_event_kid_selection(request, team_event_invitation_id):
     ).exists():
         return redirect('event_list')
 
-    kids = Kid.objects.filter(
-        playerregistration__team_membership__team=team_event.team,
-        family=user_family
-    ).distinct() if user_family else Kid.objects.none()
+    # Team-linked: kids registered on that team. Org-wide training: pre-invited kids on this event.
+    if user_family and team_event.team_id:
+        kids = Kid.objects.filter(
+            playerregistration__team_membership__team=team_event.team,
+            family=user_family,
+        ).distinct()
+    elif user_family:
+        kids = Kid.objects.filter(
+            family=user_family,
+            teameventattendance__team_event=team_event,
+        ).distinct()
+    else:
+        kids = Kid.objects.none()
 
     if request.method == "POST":
         action = request.POST.get('action')
@@ -3899,8 +3921,8 @@ def team_event_kid_selection(request, team_event_invitation_id):
         # Normalize to strings for session
         selected_kid_ids = [str(kid_id) for kid_id in selected_kid_ids]
 
-        # Query the actual kid objects (security: scoped to family)
-        selected_kids = list(Kid.objects.filter(id__in=selected_kid_ids, family=user_family))
+        # Query the actual kid objects (security: must be in the eligible set above)
+        selected_kids = list(kids.filter(id__in=selected_kid_ids))
 
         if not selected_kids:
             messages.error(request, "Invalid kid selection.")
@@ -4074,14 +4096,9 @@ def resolve_team_event_conflict(request, team_event_invitation_id):
     return render(request, 'core/resolve_team_event_conflict.html', context)
 
 @login_required
+@require_POST
 def replace_with_team_event(request, team_event_invitation_id, kid_id):
-    """Parent chose 'Replace & Attend' for a conflicting kid.
-    - Handles family conflicts: remove kid (multi) or delete event (solo).
-    - Handles team conflicts: decline the prior team attendance for the kid.
-    - Creates (or flips to) accepted attendance for this team event.
-    - Prunes the kid from pending list.
-    - On last pending kid: finalize invitation.status (accepted if >=1 kid accepted overall), clean session, redirect.
-    """
+    """Parent chose 'Replace & Attend' for a conflicting kid (POST only)."""
     try:
         invitation = TeamEventInvitation.objects.get(id=team_event_invitation_id)
         team_event = invitation.team_event
@@ -4514,28 +4531,45 @@ def _perform_account_deletion(user, request):
             family.delete()
             deletion_logger.info("Deleted sole-owned family_id=%s during account deletion", family.id)
 
-    # 8. Clean events involving this user's kids (mirrors delete_kid logic to avoid orphan events)
-    # Must do BEFORE user.delete() which will CASCADE delete the Kid rows.
+    # 8. Kids: transfer to a co-parent when the family has other parents; otherwise clean up and delete.
+    # Must run BEFORE user.delete() which would CASCADE-delete Kid rows owned by this user.
     user_kids = list(Kid.objects.filter(parent=user).select_related('family'))
+    kids_to_delete = []
     for kid in user_kids:
+        family = kid.family
+        co_parents = list(
+            User.objects.filter(profile__family=family, profile__role='parent').exclude(id=user.id)
+        ) if family else []
+        if co_parents:
+            new_parent = co_parents[0]
+            kid.parent = new_parent
+            kid.save(update_fields=['parent'])
+            deletion_logger.info(
+                "Transferred kid_id=%s parent from user_id=%s to user_id=%s on account deletion",
+                kid.id, user.id, new_parent.id,
+            )
+        else:
+            kids_to_delete.append(kid)
+
+    for kid in kids_to_delete:
         for event in list(kid.events.all()):
             if event.kids.count() <= 1:
                 event.delete()
             else:
                 event.kids.remove(kid)
 
-    # Also delete any PlayerRegistrations for these kids (belt & suspenders; kid delete will cascade too)
-    if user_kids:
-        kid_ids = [k.id for k in user_kids]
+    if kids_to_delete:
+        kid_ids = [k.id for k in kids_to_delete]
         PlayerRegistration.objects.filter(kid_id__in=kid_ids).delete()
+        Kid.objects.filter(id__in=kid_ids).delete()
 
-    # 9. TeamEventAttendance for user's kids will cascade on kid delete (kid FK CASCADE)
-    # TeamMembership for user will cascade delete on user delete (good, removes from rosters)
+    # 9. TeamMembership for user will cascade delete on user delete (good, removes from rosters)
 
     # 10. Finally delete the user.
-    # - This CASCADE deletes: Profile, Kid (parent), TeamMembership (user), Notification (already done),
+    # - This CASCADE deletes: Profile, remaining Kid (parent), TeamMembership (user), Notification (already done),
     #   Invite (already), TeamEventInvitation (already), and SET_NULLs Event.created_by, Family.created_by (we handled).
     # - For owners we already deleted orgs so no CASCADE org delete on user.
+    # - Kids transferred to co-parents are preserved.
     deleted_username = user.username
     user.delete()
 
@@ -4572,7 +4606,8 @@ def delete_account(request):
 
         # Perform the deletion (logs + cleans + deletes user)
         try:
-            _perform_account_deletion(user, request)
+            with transaction.atomic():
+                _perform_account_deletion(user, request)
         except Exception as e:
             deletion_logger.exception("Deletion failed for user %s: %s", user.id, e)
             messages.error(request, "An error occurred during deletion. Please contact support.")

@@ -62,17 +62,21 @@
 
                     {% if kid_data.has_conflict %}
                         <div class="flex gap-4">
-                            <!-- Replace Button - Fixed -->
-                            <a href="{% url 'replace_with_team_event' invitation.id kid_data.kid.id %}"
-                               class="flex-1 bg-green-600 hover:bg-green-700 text-white text-center py-4 rounded-2xl font-semibold">
-                                ✅ Replace with Team Event
-                            </a>
+                            <form method="post" action="{% url 'replace_with_team_event' invitation.id kid_data.kid.id %}" class="flex-1">
+                                {% csrf_token %}
+                                <button type="submit"
+                                        class="w-full bg-green-600 hover:bg-green-700 text-white text-center py-4 rounded-2xl font-semibold">
+                                    ✅ Replace with Team Event
+                                </button>
+                            </form>
 
-                            <!-- Decline Button - Fixed -->
-                            <a href="{% url 'decline_team_event_invite' invitation.id kid_data.kid.id %}"
-                               class="flex-1 bg-gray-300 hover:bg-gray-400 text-gray-800 text-center py-4 rounded-2xl font-semibold">
-                                Keep Current Event
-                            </a>
+                            <form method="post" action="{% url 'decline_team_event_invite' invitation.id kid_data.kid.id %}" class="flex-1">
+                                {% csrf_token %}
+                                <button type="submit"
+                                        class="w-full bg-gray-300 hover:bg-gray-400 text-gray-800 text-center py-4 rounded-2xl font-semibold">
+                                    Keep Current Event
+                                </button>
+                            </form>
                         </div>
                     {% else %}
                         <p class="text-green-600 font-medium">✅ No conflict for this kid</p>

@@ -64,10 +64,13 @@
 
         <!-- Action Buttons -->
         <div class="space-y-3">
-            <a href="{% url 'accept_family_invite' invite.id %}" 
-               class="block w-full text-center bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-4 rounded-2xl transition text-lg active:scale-[0.985]">
-                {% if is_join_request %}Accept Request{% else %}Accept Invitation{% endif %}
-            </a>
+            <form method="post" action="{% url 'accept_family_invite' invite.id %}">
+                {% csrf_token %}
+                <button type="submit"
+                        class="w-full text-center bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-4 rounded-2xl transition text-lg active:scale-[0.985]">
+                    {% if is_join_request %}Accept Request{% else %}Accept Invitation{% endif %}
+                </button>
+            </form>
 
             <form method="post" action="{% url 'decline_invite' invite.id %}">
                 {% csrf_token %}
