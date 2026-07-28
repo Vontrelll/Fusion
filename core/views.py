@@ -1818,7 +1818,8 @@ def signup_view(request):
             if user.profile.role == 'owner':
                 return redirect('owner_onboarding')
             else:
-                return redirect('create_first_family')
+                # First-class co-parent path: create family OR join an existing one
+                return redirect('setup_family')
     else:
         form = CustomUserCreationForm()
 
@@ -2320,7 +2321,13 @@ def join_family(request):
                 return redirect('join_family')
                 
             else:
-                invite = Invite.objects.create(sender=request.user, receiver=target_user, family=family, status="pending", invite_type="join_request")
+                invite = Invite.objects.create(
+                    sender=request.user,
+                    receiver=target_user,
+                    family=family,
+                    status="pending",
+                    invite_type=Invite.FAMILY_JOIN_REQUEST,
+                )
                 messages.success(request, "Your family request was sent successfully")
 
                 # Guard against duplicate notifications for the same invite (consistent with other invite flows)
@@ -2380,22 +2387,22 @@ def accept_family_invite(request, invite_id):
     receiver_in_family = receiver_profile.family
     sender_in_family = sender_profile.family
 
-    if invite.invite_type == "sent_invite" and receiver_in_family:
+    if Invite.is_family_sent(invite.invite_type) and receiver_in_family:
         invite.delete()
         messages.info(request, "You were already a member of this family.")
         return redirect('family_detail', family_id=invite.family.id)
 
-    if invite.invite_type in ("family_join_request", "join_request") and sender_in_family:
+    if Invite.is_family_join(invite.invite_type) and sender_in_family:
         invite.delete()
         messages.info(request, "This parent is already a member of the family.")
         return redirect('family_detail', family_id=invite.family.id)
 
     # Handle family invite types - set via the profile instance we fetched
-    if invite.invite_type in ("join_request", "family_join_request"):
+    if Invite.is_family_join(invite.invite_type):
         sender_profile.family = invite.family
         sender_profile.save()
 
-    elif invite.invite_type in ("sent_invite", "family_sent_invite"):
+    elif Invite.is_family_sent(invite.invite_type):
         receiver_profile.family = invite.family
         receiver_profile.save()
 
@@ -2408,8 +2415,8 @@ def accept_family_invite(request, invite_id):
     invite.save()
     messages.success(request, "Invite accepted successfully!")
 
-    if invite.invite_type in ("sent_invite", "family_sent_invite", "join_request", "family_join_request"):
-        if invite.invite_type in ("join_request", "family_join_request"):
+    if Invite.is_family_join(invite.invite_type) or Invite.is_family_sent(invite.invite_type):
+        if Invite.is_family_join(invite.invite_type):
             title = f"Join Request Accepted - {invite.family.family_name}"
             message = f"{request.user.get_full_name() or request.user.username} accepted your request to join {invite.family.family_name}."
         else:
@@ -2493,8 +2500,8 @@ def decline_invite(request, invite_id):
                 notif.save()
 
     # Notify the original sender for family invites before deleting
-    if invite.family and invite.invite_type in ("sent_invite", "family_sent_invite", "join_request", "family_join_request"):
-        if invite.invite_type in ("join_request", "family_join_request"):
+    if invite.family and (Invite.is_family_join(invite.invite_type) or Invite.is_family_sent(invite.invite_type)):
+        if Invite.is_family_join(invite.invite_type):
             title = f"Join Request Declined - {invite.family.family_name}"
             message = f"{request.user.get_full_name() or request.user.username} declined your request to join {invite.family.family_name}."
         else:
@@ -2559,7 +2566,13 @@ def invite_parent(request, family_id):
                 return redirect('invite_parent', family_id=family_id)
 
         else:
-            invite = Invite.objects.create(sender=request.user, receiver=target_user, family=family, status="pending", invite_type="sent_invite")
+            invite = Invite.objects.create(
+                sender=request.user,
+                receiver=target_user,
+                family=family,
+                status="pending",
+                invite_type=Invite.FAMILY_SENT_INVITE,
+            )
 
             # Send notification only to the recipient (the invited parent). Sender receives nothing.
             # Guard against duplicate notification records for the same invite.
@@ -2905,7 +2918,12 @@ def family_invite_response(request, invite_id):
             id=invite_id,
             receiver=request.user,
             status="pending",
-            invite_type__in=["sent_invite", "join_request", "family_join_request"]
+            invite_type__in=[
+                Invite.FAMILY_SENT_INVITE,
+                Invite.FAMILY_JOIN_REQUEST,
+                Invite.LEGACY_SENT_INVITE,
+                Invite.LEGACY_JOIN_REQUEST,
+            ],
         )
     except Invite.DoesNotExist:
         messages.error(request, "This family invitation is no longer valid or has already been handled.")
@@ -2921,12 +2939,12 @@ def family_invite_response(request, invite_id):
     # Defensive check: only relevant when the current user is the one being invited (sent_invite direction).
     # For join requests, the viewer is the family owner (a parent), who is expected to already be in the family.
     user_family = _safe_get_user_family(request)
-    if invite.invite_type in ("sent_invite",) and user_family and user_family == family:
+    if Invite.is_family_sent(invite.invite_type) and user_family and user_family == family:
         invite.delete()  # Clean up the useless pending invite
         messages.info(request, "You are already a member of this family.")
         return redirect('family_detail', family_id=family.id)
 
-    is_join_request = invite.invite_type in ("join_request", "family_join_request")
+    is_join_request = Invite.is_family_join(invite.invite_type)
 
     context = {
         "invite": invite,
@@ -3690,8 +3708,9 @@ def find_teams(request):
 
 
 @login_required
-@login_required
+@rate_limit('team_invite_search', limit=30, period=3600, by_user=True)
 def team_to_parent_invite_search(request, team_id):
+    """Owner username search for roster invites (rate-limited to reduce enumeration)."""
     profile = _safe_get_user_profile(request)
     if profile.role != "owner":
         messages.error(request, "This page is for owners only.")

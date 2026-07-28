@@ -2129,6 +2129,92 @@ class SecurityHardeningTests(TestCase):
         self.assertEqual(resp.status_code, 429)
 
 
+class ParentOnboardingAndReminderTests(TestCase):
+    """Co-parent onboarding path + event reminder command."""
+
+    def test_parent_signup_redirects_to_setup_family(self):
+        resp = self.client.post(reverse("signup"), {
+            "first_name": "Co",
+            "last_name": "Parent",
+            "email": "coparent_onboard@example.com",
+            "username": "coparent_onboard",
+            "password1": "testpass123!",
+            "password2": "testpass123!",
+            "role": "parent",
+            "consent": "on",
+            "timezone": "America/Chicago",
+        })
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn("setup_family", resp["Location"])
+
+    def test_setup_family_page_offers_create_and_join(self):
+        parent, _ = create_parent_user("setup_user")
+        self.client.login(username="setup_user", password="testpass123")
+        resp = self.client.get(reverse("setup_family"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Create New Family")
+        self.assertContains(resp, "Join Existing Family")
+
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+    def test_send_event_reminders_notifies_accepted_parents(self):
+        from django.core.management import call_command
+
+        owner, _ = create_owner_user("remind_owner")
+        org = create_org("Remind Org", owner)
+        team = create_team("Remind Team", org)
+        parent, pprof = create_parent_user("remind_parent")
+        fam = create_family("Remind Fam", parent)
+        pprof.family = fam
+        pprof.save()
+        kid = create_kid("Remind", "Kid", fam, parent)
+        parent.email = "remind_parent@example.com"
+        parent.save()
+
+        start = timezone.now() + timedelta(hours=12)
+        te = create_team_event("Tomorrow Practice", team, owner, start, start + timedelta(hours=1))
+        TeamEventAttendance.objects.create(team_event=te, kid=kid, status="accepted")
+
+        mail.outbox.clear()
+        call_command("send_event_reminders", hours=24)
+
+        self.assertTrue(
+            Notification.objects.filter(
+                user=parent,
+                notification_type="team_event_reminder",
+                extra_data__team_event_id=te.id,
+            ).exists()
+        )
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("Reminder", mail.outbox[0].subject)
+
+        # Second run does not duplicate
+        call_command("send_event_reminders", hours=24)
+        self.assertEqual(
+            Notification.objects.filter(
+                user=parent,
+                notification_type="team_event_reminder",
+                extra_data__team_event_id=te.id,
+            ).count(),
+            1,
+        )
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_family_invite_creates_canonical_invite_type(self):
+        parent_a, pa = create_parent_user("canon_a")
+        parent_b, pb = create_parent_user("canon_b")
+        fam = create_family("Canon Fam", parent_a)
+        pa.family = fam
+        pa.save()
+
+        self.client.login(username="canon_a", password="testpass123")
+        resp = self.client.post(reverse("invite_parent", args=[fam.id]), {
+            "username": "canon_b",
+        })
+        self.assertEqual(resp.status_code, 302)
+        inv = Invite.objects.get(family=fam, receiver=parent_b)
+        self.assertEqual(inv.invite_type, Invite.FAMILY_SENT_INVITE)
+
+
 class SafeMVPSecurityTests(TestCase):
     """Regression tests for safe-MVP hardening (POST-only mutations, roster IDOR)."""
 

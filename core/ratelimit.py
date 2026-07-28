@@ -1,6 +1,6 @@
 """
-Lightweight IP-based rate limiting using Django's cache framework.
-Best-effort protection for abuse-prone endpoints (signup, password reset, export).
+Lightweight rate limiting using Django's cache framework.
+Best-effort protection for abuse-prone endpoints (signup, password reset, export, search).
 """
 from functools import wraps
 
@@ -15,16 +15,22 @@ def _client_ip(request):
     return request.META.get('REMOTE_ADDR', 'unknown')
 
 
-def rate_limit(key_prefix, limit=10, period=3600):
+def rate_limit(key_prefix, limit=10, period=3600, by_user=False):
     """
-    Decorator: allow `limit` requests per `period` seconds per IP for `key_prefix`.
+    Decorator: allow `limit` requests per `period` seconds for `key_prefix`.
+
+    - Default: keyed by client IP.
+    - by_user=True: keyed by authenticated user id when available, else IP.
     Returns 429 when exceeded.
     """
     def decorator(view_func):
         @wraps(view_func)
         def wrapped(request, *args, **kwargs):
-            ip = _client_ip(request)
-            cache_key = f'ratelimit:{key_prefix}:{ip}'
+            if by_user and getattr(request, 'user', None) is not None and request.user.is_authenticated:
+                identity = f'user:{request.user.pk}'
+            else:
+                identity = f'ip:{_client_ip(request)}'
+            cache_key = f'ratelimit:{key_prefix}:{identity}'
             count = cache.get(cache_key, 0)
             if count >= limit:
                 return HttpResponse(

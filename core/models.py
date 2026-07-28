@@ -269,6 +269,16 @@ class TeamEventAttendance(models.Model):
 
 #------------------------------------------------------------------------------------------------------------------------------
 class Invite(models.Model):
+    # Canonical invite_type values. Legacy rows may still use sent_invite / join_request;
+    # accept/decline views treat both old and new as equivalent.
+    FAMILY_JOIN_REQUEST = 'family_join_request'
+    FAMILY_SENT_INVITE = 'family_sent_invite'
+    TEAM_JOIN_REQUEST = 'team_join_request'
+    TEAM_SENT_INVITE = 'team_sent_invite'
+    # Legacy aliases (kept for reading old rows only)
+    LEGACY_JOIN_REQUEST = 'join_request'
+    LEGACY_SENT_INVITE = 'sent_invite'
+
     family = models.ForeignKey('Family', on_delete=models.CASCADE, related_name='invites', null=True, blank=True)
     sender = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='sent_invites') #THE PERSON WHO SENT THE INVITE
     receiver = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='received_invites')   #THE PERSON BEING INVITED
@@ -280,30 +290,43 @@ class Invite(models.Model):
     ], default='pending')
     created_at = models.DateTimeField(auto_now_add=True)
     invite_type = models.CharField(max_length=20, choices=[
-    ('family_join_request', 'Family_Join Request'),     #
-    ('family_sent_invite', 'Family_Sent Invite'),
-    ('team_join_request', 'Team_Join_Request'),
-    ('team_sent_invite', 'Team_Sent_Invite')
-], default='family_join_request')
+        (FAMILY_JOIN_REQUEST, 'Family join request'),
+        (FAMILY_SENT_INVITE, 'Family sent invite'),
+        (TEAM_JOIN_REQUEST, 'Team join request'),
+        (TEAM_SENT_INVITE, 'Team sent invite'),
+        # legacy choices so existing DB rows remain valid in admin/forms
+        (LEGACY_JOIN_REQUEST, 'Family join request (legacy)'),
+        (LEGACY_SENT_INVITE, 'Family sent invite (legacy)'),
+    ], default=FAMILY_JOIN_REQUEST)
     extra_data = models.JSONField(null=True, blank=True, default=dict)
-    
 
-class Meta:
-    # We deliberately do NOT enforce uniqueness on (team, receiver) anymore.
-    # 
-    # Reason: A parent must be able to send multiple roster requests over time
-    # (e.g. add Kid A now, add Kid B later) and an owner must be able to send
-    # multiple invites to the same parent for additional kids.
-    #
-    # The two directions (team_join_request vs team_sent_invite) and the
-    # "add another kid later" use case made ('team', 'receiver') too restrictive.
-    #
-    # Duplicate *pending* protection is still enforced in the views with
-    # direction-aware checks (per sender for join requests, per receiver for sent invites)
-    # plus .exclude(status="declined").
-    unique_together = [
-        ('family', 'receiver'),   # Still kept for family join/sent invites
-    ]
+    class Meta:
+        # We deliberately do NOT enforce uniqueness on (team, receiver) anymore.
+        #
+        # Reason: A parent must be able to send multiple roster requests over time
+        # (e.g. add Kid A now, add Kid B later) and an owner must be able to send
+        # multiple invites to the same parent for additional kids.
+        #
+        # Duplicate *pending* protection is still enforced in the views with
+        # direction-aware checks (per sender for join requests, per receiver for sent invites)
+        # plus .exclude(status="declined").
+        unique_together = [
+            ('family', 'receiver'),   # Still kept for family join/sent invites
+        ]
+
+    @staticmethod
+    def is_family_join(invite_type):
+        return invite_type in (
+            Invite.FAMILY_JOIN_REQUEST,
+            Invite.LEGACY_JOIN_REQUEST,
+        )
+
+    @staticmethod
+    def is_family_sent(invite_type):
+        return invite_type in (
+            Invite.FAMILY_SENT_INVITE,
+            Invite.LEGACY_SENT_INVITE,
+        )
 
 
 class RosterRequestKid(models.Model):

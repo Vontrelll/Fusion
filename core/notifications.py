@@ -262,7 +262,20 @@ def build_notification_url(notification, *, base_url=None):
             reverse('family_detail', args=[family_id])
             if family_id else reverse('notifications')
         )
-    elif ntype == 'team_event_canceled':
+    elif ntype in ('team_event_canceled', 'team_event_reminder'):
+        team_event_id = extra.get('team_event_id')
+        if ntype == 'team_event_reminder' and team_event_id:
+            try:
+                te = TeamEvent.objects.select_related('team__organization').get(id=team_event_id)
+                if _user_owns_team_event(te, user):
+                    path = reverse('team_event_detail', args=[team_event_id])
+                else:
+                    path = reverse('event_list')
+            except TeamEvent.DoesNotExist:
+                path = reverse('event_list')
+        else:
+            path = reverse('event_list')
+    elif extra.get('personal_event_id') and extra.get('action') == 'reminder':
         path = reverse('event_list')
     else:
         path = reverse('notifications')

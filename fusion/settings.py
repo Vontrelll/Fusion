@@ -217,13 +217,23 @@ AXES_COOLOFF_TIME = 1  # hours
 AXES_LOCKOUT_PARAMETERS = [['username', 'ip_address']]
 AXES_RESET_ON_SUCCESS = True
 
-# Rate limiting + security event cache (used by core.ratelimit)
-CACHES = {
-    'default': {
-        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
-        'LOCATION': 'fusion-security-cache',
+# Rate limiting + security event cache (used by core.ratelimit).
+# Prefer Redis when REDIS_URL is set (shared across Gunicorn workers on Railway).
+_REDIS_URL = (os.getenv('REDIS_URL') or os.getenv('REDIS_PRIVATE_URL') or '').strip()
+if _REDIS_URL:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': _REDIS_URL,
+        }
     }
-}
+else:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+            'LOCATION': 'fusion-security-cache',
+        }
+    }
 
 LANGUAGE_CODE = 'en-us'
 TIME_ZONE = 'America/Chicago'

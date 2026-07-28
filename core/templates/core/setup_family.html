@@ -4,8 +4,8 @@
 {% block content %}
 <div class="max-w-lg mx-auto py-8 px-4">
     <div class="text-center mb-8">
-        <h1 class="text-3xl font-bold tracking-tight text-zinc-900 mb-2">Welcome to Fusion!</h1>
-        <p class="text-zinc-500">Let's get your family set up</p>
+        <h1 class="text-3xl font-bold tracking-tight text-zinc-900 mb-2">Welcome{% if user.first_name %}, {{ user.first_name }}{% endif %}!</h1>
+        <p class="text-zinc-500">Are you starting a family, or joining one your co-parent already made?</p>
     </div>
 
     <div class="grid md:grid-cols-2 gap-8">
