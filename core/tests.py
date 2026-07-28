@@ -50,7 +50,7 @@ def make_aware(dt):
 
 def create_parent_user(username, password="testpass123", family=None):
     user = User.objects.create_user(username=username, password=password)
-    profile = Profile.objects.create(user=user, role="parent")
+    profile = Profile.objects.create(user=user, role="parent", email_verified=True)
     if family:
         profile.family = family
         profile.save()
@@ -59,7 +59,7 @@ def create_parent_user(username, password="testpass123", family=None):
 
 def create_owner_user(username, password="testpass123"):
     user = User.objects.create_user(username=username, password=password)
-    profile = Profile.objects.create(user=user, role="owner")
+    profile = Profile.objects.create(user=user, role="owner", email_verified=True)
     return user, profile
 
 
@@ -1638,6 +1638,7 @@ class SignupEmailTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertFalse(User.objects.filter(username="noemailuser").exists())
 
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
     def test_signup_saves_normalized_email(self):
         resp = self.client.post(reverse("signup"), {
             "first_name": "Email",
@@ -2102,7 +2103,9 @@ class SecurityHardeningTests(TestCase):
         self.assertEqual(resp.status_code, 302)
         self.assertNotIn("edit_team_event", resp.get("Location", ""))
 
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
     def test_signup_rate_limit_returns_429(self):
+        cache.clear()
         for i in range(10):
             self.client.post(reverse("signup"), {
                 "first_name": "Spam",
@@ -2132,7 +2135,8 @@ class SecurityHardeningTests(TestCase):
 class ParentOnboardingAndReminderTests(TestCase):
     """Co-parent onboarding path + event reminder command."""
 
-    def test_parent_signup_redirects_to_setup_family(self):
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+    def test_parent_signup_requires_email_verification(self):
         resp = self.client.post(reverse("signup"), {
             "first_name": "Co",
             "last_name": "Parent",
@@ -2145,7 +2149,57 @@ class ParentOnboardingAndReminderTests(TestCase):
             "timezone": "America/Chicago",
         })
         self.assertEqual(resp.status_code, 302)
-        self.assertIn("setup_family", resp["Location"])
+        self.assertIn("email-verification", resp["Location"])
+        user = User.objects.get(username="coparent_onboard")
+        self.assertFalse(user.profile.email_verified)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("Confirm", mail.outbox[0].subject)
+
+        # Middleware blocks dashboard until verified
+        dash = self.client.get(reverse("dashboard"))
+        self.assertEqual(dash.status_code, 302)
+        self.assertIn("email-verification", dash["Location"])
+
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+    def test_verify_email_link_unlocks_onboarding(self):
+        from core.emails import make_uid_token
+
+        resp = self.client.post(reverse("signup"), {
+            "first_name": "Verify",
+            "last_name": "Me",
+            "email": "verifyme@example.com",
+            "username": "verifyme_user",
+            "password1": "testpass123!",
+            "password2": "testpass123!",
+            "role": "parent",
+            "consent": "on",
+            "timezone": "America/Chicago",
+        })
+        self.assertEqual(resp.status_code, 302)
+        user = User.objects.get(username="verifyme_user")
+        uid, token = make_uid_token(user)
+        mail.outbox.clear()
+        done = self.client.get(reverse("verify_email", kwargs={"uidb64": uid, "token": token}))
+        self.assertEqual(done.status_code, 302)
+        self.assertIn("setup_family", done["Location"])
+        user.profile.refresh_from_db()
+        self.assertTrue(user.profile.email_verified)
+
+    @override_settings(
+        EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
+        SITE_BASE_URL='https://fusionbeta.com',
+    )
+    def test_password_reset_sends_html_branded_email(self):
+        user, _ = create_parent_user("pwreset_html")
+        user.email = "pwreset_html@example.com"
+        user.save()
+        resp = self.client.post(reverse("password_reset"), {"email": "pwreset_html@example.com"})
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertTrue(mail.outbox[0].alternatives)
+        html = mail.outbox[0].alternatives[0][0]
+        self.assertIn("Choose a new password", html)
+        self.assertIn("Fusion", html)
 
     def test_setup_family_page_offers_create_and_join(self):
         parent, _ = create_parent_user("setup_user")

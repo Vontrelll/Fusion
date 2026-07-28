@@ -1765,6 +1765,11 @@ def login_view(request):
             # Rotate the CSRF token after login to invalidate any old tokens from cached forms
             from django.middleware.csrf import rotate_token
             rotate_token(request)
+            try:
+                if not user.is_staff and not user.profile.email_verified:
+                    return redirect('email_verification_sent')
+            except Profile.DoesNotExist:
+                pass
             return _safe_login_redirect(request, user)
 
         else:
@@ -1814,16 +1819,70 @@ def signup_view(request):
             # IMPORTANT FIX: Specify backend when using multiple auth backends
             login(request, user, backend='django.contrib.auth.backends.ModelBackend')
 
-            # Use direct on the fresh user
-            if user.profile.role == 'owner':
-                return redirect('owner_onboarding')
-            else:
-                # First-class co-parent path: create family OR join an existing one
-                return redirect('setup_family')
+            # Email verification required before onboarding / app use
+            from core.emails import send_email_verification
+            send_email_verification(user, request=request)
+            return redirect('email_verification_sent')
     else:
         form = CustomUserCreationForm()
 
     return render(request, "core/signup.html", {'form': form})
+
+
+@login_required
+def email_verification_sent(request):
+    """Page shown after signup (or when middleware blocks unverified users)."""
+    profile = _safe_get_user_profile(request)
+    if profile and profile.email_verified:
+        if profile.role == 'owner':
+            return redirect('owner_dashboard')
+        return redirect('dashboard')
+    return render(request, 'core/email_verification_sent.html', {'user': request.user})
+
+
+@login_required
+@rate_limit('resend_verification', limit=5, period=3600, by_user=True)
+def resend_verification(request):
+    if request.method != 'POST':
+        return redirect('email_verification_sent')
+    profile = _safe_get_user_profile(request)
+    if profile and profile.email_verified:
+        messages.info(request, "Your email is already verified.")
+        return redirect('dashboard')
+    from core.emails import send_email_verification
+    if send_email_verification(request.user, request=request):
+        messages.success(request, "Verification email sent. Check your inbox (and spam).")
+    else:
+        messages.error(request, "Could not send verification email. Try again later.")
+    return redirect('email_verification_sent')
+
+
+@rate_limit('verify_email', limit=20, period=3600)
+def verify_email(request, uidb64, token):
+    """Confirm email via signed link from the verification email."""
+    from core.emails import user_from_uid_token
+    user = user_from_uid_token(uidb64, token)
+    if user is None:
+        messages.error(request, "This verification link is invalid or has expired.")
+        return redirect('login')
+    try:
+        profile = user.profile
+    except Profile.DoesNotExist:
+        messages.error(request, "Account profile not found.")
+        return redirect('login')
+    profile.email_verified = True
+    profile.save(update_fields=['email_verified'])
+    # Log them in if not already
+    if not request.user.is_authenticated or request.user.pk != user.pk:
+        login(request, user, backend='django.contrib.auth.backends.ModelBackend')
+    messages.success(request, "Email verified. Welcome to Fusion!")
+    if profile.role == 'owner':
+        if not Organization.objects.filter(owner=user).exists():
+            return redirect('owner_onboarding')
+        return redirect('owner_dashboard')
+    if not profile.family_id:
+        return redirect('setup_family')
+    return redirect('dashboard')
 
 
 # Re-export for account_settings and any other modules that need the list.
@@ -1860,6 +1919,7 @@ def account_settings(request):
                 "Unable to use this email address. If you already have an account, try logging in.",
             )
             return redirect(reverse('account_settings') + '?edit=1')
+        email_changed = new_email != normalize_user_email(request.user.email)
         request.user.email = new_email
         request.user.save(update_fields=['first_name', 'last_name', 'email'])
 
@@ -1876,6 +1936,17 @@ def account_settings(request):
         if profile.phone != phone:
             profile.phone = phone
             profile.save(update_fields=['phone'])
+
+        if email_changed:
+            profile.email_verified = False
+            profile.save(update_fields=['email_verified'])
+            from core.emails import send_email_verification
+            send_email_verification(request.user, request=request)
+            messages.success(
+                request,
+                "Profile updated. Please verify your new email — we sent a confirmation link.",
+            )
+            return redirect('email_verification_sent')
 
         messages.success(request, "✅ Profile updated successfully!")
         return redirect('account_settings')

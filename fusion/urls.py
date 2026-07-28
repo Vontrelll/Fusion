@@ -36,6 +36,7 @@ urlpatterns = [
     path('password_reset/', RateLimitedPasswordResetView.as_view(
         template_name='core/password_reset.html',
         email_template_name='core/password_reset_email.html',
+        html_email_template_name='core/password_reset_email_html.html',
         subject_template_name='core/password_reset_subject.txt',
     ), name='password_reset'),
     path('password_reset/done/', auth_views.PasswordResetDoneView.as_view(

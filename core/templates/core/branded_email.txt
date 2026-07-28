@@ -1,0 +1,20 @@
+Fusion · {{ category_label }}
+========================================
+
+{% if recipient_name %}Hi {{ recipient_name }},{% endif %}
+
+{{ title }}
+
+{{ message }}
+
+{{ cta_label }}:
+{{ action_url }}
+
+----------------------------------------
+{{ footer_hint }}
+
+You’re receiving this because of activity on your Fusion account.
+Notification center: {{ notifications_url }}
+{{ site_url }}
+
+— The Fusion Team

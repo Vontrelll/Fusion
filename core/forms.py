@@ -137,7 +137,8 @@ class CustomUserCreationForm(UserCreationForm):
             user=user, 
             role=self.cleaned_data['role'],
             timezone=tz,
-            data_consent_at=timezone.now()
+            data_consent_at=timezone.now(),
+            email_verified=False,
         )
         
         return user

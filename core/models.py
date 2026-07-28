@@ -133,6 +133,10 @@ class Profile(models.Model):
         null=True, blank=True,
         help_text="Timestamp when user explicitly consented to data processing (incl. children's data) per Privacy Policy."
     )
+    email_verified = models.BooleanField(
+        default=True,
+        help_text="True after the user confirms ownership of their email address. New signups set this False until verified.",
+    )
 
     def __str__(self):
         return f"{self.user.username} - {self.get_role_display()}"
