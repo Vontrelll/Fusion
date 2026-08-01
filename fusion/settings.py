@@ -325,8 +325,12 @@ else:
         else 'django.core.mail.backends.smtp.EmailBackend'
     )
 
-DEFAULT_FROM_EMAIL = (os.getenv('DEFAULT_FROM_EMAIL') or 'onboarding@resend.dev').strip()
-NOTIFICATION_FROM_EMAIL = (os.getenv('NOTIFICATION_FROM_EMAIL') or '').strip()
+# Prefer verified fusionbeta.com addresses in production (set env vars to override).
+# NOTIFICATION_FROM_EMAIL is used for in-app event/roster/family emails + reminders.
+DEFAULT_FROM_EMAIL = (os.getenv('DEFAULT_FROM_EMAIL') or 'noreply@fusionbeta.com').strip()
+NOTIFICATION_FROM_EMAIL = (
+    os.getenv('NOTIFICATION_FROM_EMAIL') or 'notifications@fusionbeta.com'
+).strip()
 SITE_BASE_URL = (os.getenv('SITE_BASE_URL') or 'https://fusionbeta.com').strip().rstrip('/')
 
 if RESEND_API_KEY:
