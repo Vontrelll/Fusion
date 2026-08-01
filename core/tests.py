@@ -2209,6 +2209,24 @@ class ParentOnboardingAndReminderTests(TestCase):
         self.assertContains(resp, "Create New Family")
         self.assertContains(resp, "Join Existing Family")
 
+    def test_create_family_prompts_invite_co_parent(self):
+        parent, profile = create_parent_user("create_then_invite")
+        profile.family = None
+        profile.save()
+        self.client.login(username="create_then_invite", password="testpass123")
+        resp = self.client.post(reverse("create_first_family"), {
+            "family_name": "The Test Family",
+        })
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn("invite-co-parent", resp["Location"])
+        profile.refresh_from_db()
+        self.assertIsNotNone(profile.family)
+
+        prompt = self.client.get(reverse("invite_co_parent_prompt"))
+        self.assertEqual(prompt.status_code, 200)
+        self.assertContains(prompt, "Invite co-parent")
+        self.assertContains(prompt, "Not now")
+
     @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
     def test_send_event_reminders_notifies_accepted_parents(self):
         from django.core.management import call_command

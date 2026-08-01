@@ -27,6 +27,7 @@ urlpatterns = [
     path('parent_teams/', views.parent_teams, name='parent_teams'),
     path('remove_kid_from_team/<int:team_id>/<int:kid_id>/', views.remove_kid_from_team, name='remove_kid_from_team'),
     path('create_first_family/', views.create_first_family, name='create_first_family'),
+    path('invite-co-parent/', views.invite_co_parent_prompt, name='invite_co_parent_prompt'),
     path('invite_parent/<int:family_id>/', views.invite_parent, name='invite_parent'),
     path('family_invite_response/<int:invite_id>/', views.family_invite_response, name='family_invite_response'),
     path('remove_parent/<int:family_id>/<int:parent_id>', views.remove_parent, name='remove_parent'),

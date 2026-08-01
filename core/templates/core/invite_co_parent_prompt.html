@@ -1,0 +1,44 @@
+{% extends 'core/base.html' %}
+{% block title %}Invite co-parent - Fusion{% endblock %}
+
+{% block content %}
+<div class="max-w-md mx-auto py-8 px-4">
+    <div class="text-center mb-8">
+        <div class="inline-flex items-center justify-center w-16 h-16 bg-emerald-100 text-emerald-700 rounded-3xl text-3xl mb-4 shadow-inner">
+            ✓
+        </div>
+        <h1 class="text-3xl font-semibold tracking-tight text-zinc-900">Family created</h1>
+        <p class="text-zinc-500 mt-2">
+            <span class="font-medium text-zinc-700">{{ family.family_name }}</span> is ready.
+            Want to invite your co-parent now?
+        </p>
+    </div>
+
+    <div class="bg-white rounded-3xl border border-zinc-200 shadow-sm p-8 space-y-4">
+        <a href="{% url 'invite_parent' family.id %}?from=onboarding"
+           class="block w-full text-center bg-[#1877f2] hover:bg-[#166fe0] text-white font-semibold py-3.5 rounded-2xl transition shadow-sm">
+            Invite co-parent
+        </a>
+        <p class="text-xs text-zinc-500 text-center leading-relaxed">
+            They’ll need a Fusion account. You’ll enter their username to send the invite.
+        </p>
+
+        <div class="relative py-2">
+            <div class="absolute inset-0 flex items-center">
+                <div class="w-full border-t border-zinc-200"></div>
+            </div>
+            <div class="relative flex justify-center">
+                <span class="bg-white px-3 text-xs text-zinc-400">or</span>
+            </div>
+        </div>
+
+        <a href="{% url 'dashboard' %}"
+           class="block w-full text-center bg-white border border-zinc-300 hover:bg-zinc-50 text-zinc-700 font-semibold py-3.5 rounded-2xl transition">
+            Not now — go to dashboard
+        </a>
+        <p class="text-[11px] text-zinc-400 text-center">
+            You can invite a co-parent anytime from My Family.
+        </p>
+    </div>
+</div>
+{% endblock %}

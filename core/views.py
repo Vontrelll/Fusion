@@ -2321,13 +2321,33 @@ def create_first_family(request):
     
     if request.method == "POST":
         family_name = (request.POST.get("family_name") or '').strip().title()
+        if not family_name:
+            messages.error(request, "Please enter a family name.")
+            return render(request, "core/create_first_family.html")
         new_family = Family(family_name=family_name, created_by=request.user)
         new_family.save()
         profile.family = new_family
         profile.save()
-        return redirect('dashboard')
+        messages.success(request, f"Family '{new_family.family_name}' created.")
+        return redirect('invite_co_parent_prompt')
     
     return render(request, "core/create_first_family.html")
+
+
+@login_required
+def invite_co_parent_prompt(request):
+    """After creating a family: invite a co-parent or skip for now."""
+    profile = _safe_get_user_profile(request)
+    if profile.role != "parent":
+        messages.error(request, "This page is for parents only.")
+        return redirect('owner_dashboard')
+    family = profile.family
+    if not family:
+        return redirect('create_first_family')
+    return render(request, "core/invite_co_parent_prompt.html", {
+        'family': family,
+    })
+
 
 #SETUP FAMILY
 @login_required
@@ -2667,14 +2687,14 @@ def invite_parent(request, family_id):
                 )
 
             messages.success(request, "Invite sent successfully")
+            if request.POST.get('onboarding') == '1' or request.GET.get('from') == 'onboarding':
+                return redirect('dashboard')
             return redirect('dashboard')
-    
-    
 
-        
-
-    
-    return render(request, "core/invite_parent.html")
+    return render(request, "core/invite_parent.html", {
+        'family': family,
+        'from_onboarding': request.GET.get('from') == 'onboarding',
+    })
 
 @login_required
 @require_POST
