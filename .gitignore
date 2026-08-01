@@ -1,5 +1,9 @@
-# Environment variables
+# Environment variables (never commit secrets)
 .env
+.env.local
+.env.production
+.env.production.local
+*.env.backup
 
 # Python
 __pycache__/

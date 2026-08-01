@@ -134,20 +134,25 @@ SECURITY_CSP = (
 )
 
 # ==================== DATABASE ====================
-if all([os.getenv('DB_NAME'), os.getenv('DB_USER'), os.getenv('DB_PASSWORD'), os.getenv('DB_HOST')]):
+# Production (Railway): set DB_NAME, DB_USER, DB_PASSWORD, DB_HOST → Postgres.
+# Local dev: leave those unset → SQLite (db.sqlite3). Do not put live DB_* in .env.
+_db_name = (os.getenv('DB_NAME') or '').strip()
+_db_user = (os.getenv('DB_USER') or '').strip()
+_db_password = (os.getenv('DB_PASSWORD') or '').strip()
+_db_host = (os.getenv('DB_HOST') or '').strip()
+if all([_db_name, _db_user, _db_password, _db_host]):
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.postgresql',
-            'NAME': os.getenv('DB_NAME'),
-            'USER': os.getenv('DB_USER'),
-            'PASSWORD': os.getenv('DB_PASSWORD'),
-            'HOST': os.getenv('DB_HOST'),
+            'NAME': _db_name,
+            'USER': _db_user,
+            'PASSWORD': _db_password,
+            'HOST': _db_host,
             'PORT': os.getenv('DB_PORT', '5432'),
             'OPTIONS': {'sslmode': 'require'},
         }
     }
 else:
-    # Local development fallback
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
