@@ -5,6 +5,7 @@ import logging
 
 from django.conf import settings
 from django.core.mail import send_mail
+from django.db.models import Q
 from django.template.loader import render_to_string
 from django.urls import reverse
 
@@ -462,7 +463,28 @@ def notify_user(user, *, title, message, notification_type, extra_data=None):
 def notify_user_get_or_create(user, *, notification_type, defaults, **lookup):
     """
     get_or_create wrapper that emails only when a new notification row is created.
+
+    JSONField lookups (extra_data__team_event_id) can miss matches across int/str
+    types on some DBs — we do an explicit existence check first when that key is used.
     """
+    event_id = lookup.get('extra_data__team_event_id')
+    if event_id is not None:
+        existing = (
+            Notification.objects.filter(
+                user=user,
+                notification_type=notification_type,
+            )
+            .filter(
+                # Match int or string form of the event id in JSON
+                Q(extra_data__team_event_id=event_id)
+                | Q(extra_data__team_event_id=str(event_id))
+            )
+            .order_by('id')
+            .first()
+        )
+        if existing is not None:
+            return existing, False
+
     notification, created = Notification.objects.get_or_create(
         user=user,
         notification_type=notification_type,
