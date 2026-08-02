@@ -1226,10 +1226,28 @@ def _user_owns_team_event(team_event, user):
 
 
 def _get_team_event_owner(team_event):
-    """Return the org owner for notifications (team-linked or training without team)."""
-    if team_event.team_id:
-        return team_event.team.organization.owner
-    return team_event.created_by
+    """Return the org owner for notifications (team-linked or training without team).
+
+    Always returns a User loaded from the DB (with email) when possible.
+    """
+    owner_id = None
+    try:
+        if team_event.team_id:
+            # Avoid stale related objects missing email
+            from core.models import Team
+            owner_id = (
+                Team.objects.filter(pk=team_event.team_id)
+                .values_list('organization__owner_id', flat=True)
+                .first()
+            )
+        if owner_id is None and team_event.created_by_id:
+            owner_id = team_event.created_by_id
+    except Exception:
+        owner_id = getattr(team_event, 'created_by_id', None)
+
+    if not owner_id:
+        return None
+    return User.objects.filter(pk=owner_id).first()
 
 
 def _training_invite_source_label(team_event, organization=None):
@@ -4171,7 +4189,14 @@ def team_event_kid_selection(request, team_event_invitation_id):
         if auto_accepted_count > 0:
             # Notify the owner about new attendances (always email; do not dedupe by event)
             owner = _get_team_event_owner(team_event)
-            if owner and owner != request.user:
+            if owner and owner.id != request.user.id:
+                if not (owner.email or '').strip():
+                    logger = logging.getLogger(__name__)
+                    logger.warning(
+                        'Owner user_id=%s has no email; in-app only for New Attendance event_id=%s',
+                        owner.id,
+                        team_event.id,
+                    )
                 notify_user(
                     user=owner,
                     title=f"New Attendance: {team_event.name}",
@@ -4369,7 +4394,7 @@ def replace_with_team_event(request, team_event_invitation_id, kid_id):
 
     # Notify the owner about the new attendance (always email; do not dedupe by event)
     owner = _get_team_event_owner(team_event)
-    if owner and owner != request.user:
+    if owner and owner.id != request.user.id:
         kid_full_name = f"{chosen_kid.first_name} {chosen_kid.last_name}".strip()
         notify_user(
             user=owner,
