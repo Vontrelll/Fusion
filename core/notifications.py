@@ -359,22 +359,60 @@ def build_email_context(user, notification, *, action_url=None):
 
 def send_notification_email(user, notification):
     """Send a transactional email for a notification. Best-effort; never raises."""
-    email = (getattr(user, 'email', None) or '').strip()
-    if not email:
-        logger.info(
-            'Skipping notification email for user %s (no email on file)',
-            user.pk,
-        )
-        return False
-
-    action_url = build_notification_url(notification)
-    context = build_email_context(user, notification, action_url=action_url)
-    subject = f"Fusion: {notification.title}"
-    text_body = render_to_string('core/notification_email.txt', context)
-    html_body = render_to_string('core/notification_email.html', context)
-
     try:
-        from_email = settings.NOTIFICATION_FROM_EMAIL or settings.DEFAULT_FROM_EMAIL
+        # Always re-read email from DB — related owners can be stale/partial instances.
+        from django.contrib.auth import get_user_model
+        User = get_user_model()
+        fresh = (
+            User.objects.filter(pk=getattr(user, 'pk', None))
+            .only('id', 'email', 'first_name', 'last_name', 'username')
+            .first()
+        )
+        if fresh is not None:
+            user = fresh
+
+        email = (getattr(user, 'email', None) or '').strip()
+        if not email:
+            logger.warning(
+                'Skipping notification email for user_id=%s type=%s (empty email on User)',
+                getattr(user, 'pk', None),
+                getattr(notification, 'notification_type', None),
+            )
+            return False
+
+        base = getattr(settings, 'SITE_BASE_URL', 'https://fusionbeta.com').rstrip('/')
+        try:
+            action_url = build_notification_url(notification)
+        except Exception:
+            logger.exception(
+                'build_notification_url failed type=%s notif_id=%s; using notifications fallback',
+                getattr(notification, 'notification_type', None),
+                getattr(notification, 'pk', None),
+            )
+            action_url = f"{base}/notifications/?read={notification.id}"
+
+        try:
+            context = build_email_context(user, notification, action_url=action_url)
+            text_body = render_to_string('core/notification_email.txt', context)
+            html_body = render_to_string('core/notification_email.html', context)
+        except Exception:
+            logger.exception('Notification email template render failed; using plain text fallback')
+            text_body = (
+                f"{notification.title}\n\n{notification.message}\n\n"
+                f"Open in Fusion:\n{action_url}\n"
+            )
+            html_body = (
+                f"<p><strong>{notification.title}</strong></p>"
+                f"<p>{notification.message}</p>"
+                f'<p><a href="{action_url}">View in Fusion</a></p>'
+            )
+
+        subject = f"Fusion: {notification.title}"
+        from_email = (
+            (settings.NOTIFICATION_FROM_EMAIL or '').strip()
+            or (settings.DEFAULT_FROM_EMAIL or '').strip()
+            or 'notifications@mail.fusionbeta.com'
+        )
         send_mail(
             subject=subject,
             message=text_body,
@@ -384,23 +422,32 @@ def send_notification_email(user, notification):
             fail_silently=False,
         )
         logger.info(
-            'Sent notification email type=%s to user=%s',
+            'Sent notification email type=%s to user=%s to=%s from=%s',
             notification.notification_type,
             user.pk,
+            email,
+            from_email,
         )
         return True
     except Exception:
         logger.exception(
             'Failed to send notification email type=%s to user=%s',
-            notification.notification_type,
-            user.pk,
+            getattr(notification, 'notification_type', None),
+            getattr(user, 'pk', None),
         )
         return False
 
 
-
 def notify_user(user, *, title, message, notification_type, extra_data=None):
     """Create an in-app notification and email the user when possible."""
+    try:
+        from django.contrib.auth import get_user_model
+        User = get_user_model()
+        if getattr(user, 'pk', None):
+            user = User.objects.get(pk=user.pk)
+    except Exception:
+        pass
+
     notification = Notification.objects.create(
         user=user,
         title=title,
