@@ -2136,7 +2136,7 @@ class ParentOnboardingAndReminderTests(TestCase):
     """Co-parent onboarding path + event reminder command."""
 
     @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
-    def test_parent_signup_requires_email_verification(self):
+    def test_parent_signup_goes_to_setup_family(self):
         resp = self.client.post(reverse("signup"), {
             "first_name": "Co",
             "last_name": "Parent",
@@ -2149,41 +2149,25 @@ class ParentOnboardingAndReminderTests(TestCase):
             "timezone": "America/Chicago",
         })
         self.assertEqual(resp.status_code, 302)
-        self.assertIn("email-verification", resp["Location"])
+        self.assertIn("setup_family", resp["Location"])
         user = User.objects.get(username="coparent_onboard")
-        self.assertFalse(user.profile.email_verified)
-        self.assertEqual(len(mail.outbox), 1)
-        self.assertIn("Confirm", mail.outbox[0].subject)
-
-        # Middleware blocks dashboard until verified
-        dash = self.client.get(reverse("dashboard"))
-        self.assertEqual(dash.status_code, 302)
-        self.assertIn("email-verification", dash["Location"])
+        self.assertTrue(user.profile.email_verified)
 
     @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
-    def test_verify_email_link_unlocks_onboarding(self):
-        from core.emails import make_uid_token
-
+    def test_owner_signup_goes_to_owner_onboarding(self):
         resp = self.client.post(reverse("signup"), {
-            "first_name": "Verify",
-            "last_name": "Me",
-            "email": "verifyme@example.com",
-            "username": "verifyme_user",
+            "first_name": "Ow",
+            "last_name": "Ner",
+            "email": "owner_onboard@example.com",
+            "username": "owner_onboard",
             "password1": "testpass123!",
             "password2": "testpass123!",
-            "role": "parent",
+            "role": "owner",
             "consent": "on",
             "timezone": "America/Chicago",
         })
         self.assertEqual(resp.status_code, 302)
-        user = User.objects.get(username="verifyme_user")
-        uid, token = make_uid_token(user)
-        mail.outbox.clear()
-        done = self.client.get(reverse("verify_email", kwargs={"uidb64": uid, "token": token}))
-        self.assertEqual(done.status_code, 302)
-        self.assertIn("setup_family", done["Location"])
-        user.profile.refresh_from_db()
-        self.assertTrue(user.profile.email_verified)
+        self.assertIn("owner-onboarding", resp["Location"])
 
     @override_settings(
         EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
@@ -2226,6 +2210,45 @@ class ParentOnboardingAndReminderTests(TestCase):
         self.assertEqual(prompt.status_code, 200)
         self.assertContains(prompt, "Invite co-parent")
         self.assertContains(prompt, "Not now")
+
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+    def test_parent_roster_accept_notifies_owner(self):
+        owner, _ = create_owner_user("roster_notify_owner")
+        owner.email = "roster_owner@example.com"
+        owner.save()
+        org = create_org("Roster Notify Org", owner)
+        team = create_team("Roster Notify Team", org)
+        parent, pprof = create_parent_user("roster_notify_parent")
+        fam = create_family("Roster Notify Fam", parent)
+        pprof.family = fam
+        pprof.save()
+        kid = create_kid("Roster", "Kid", fam, parent)
+        membership = create_team_membership(team, parent)
+        invite = Invite.objects.create(
+            team=team,
+            sender=owner,
+            receiver=parent,
+            invite_type=Invite.TEAM_SENT_INVITE,
+            status="pending",
+        )
+        # Accept creates membership already in flow; ensure membership exists
+        mail.outbox.clear()
+        self.client.login(username="roster_notify_parent", password="testpass123")
+        # Simulate membership as accept_team_invite does
+        invite.status = "accepted"
+        invite.save()
+        resp = self.client.post(reverse("select_kids_for_team_roster", args=[invite.id]), {
+            "kids": [str(kid.id)],
+        })
+        self.assertEqual(resp.status_code, 302)
+        self.assertTrue(
+            Notification.objects.filter(
+                user=owner,
+                extra_data__action='roster_accepted_by_parent',
+            ).exists()
+        )
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("roster_owner@example.com", mail.outbox[0].to)
 
     @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
     def test_send_event_reminders_notifies_accepted_parents(self):

@@ -35,11 +35,15 @@
                 ✅ Register Selected Kids
             </button>
             
-            <a href="{% url 'dashboard' %}" 
+            <a href="{% url 'parent_teams' %}"
                class="flex-1 bg-gray-200 hover:bg-gray-300 text-gray-800 py-4 rounded-2xl font-semibold text-lg text-center">
                 Skip for Now
             </a>
         </div>
+        <p class="text-xs text-zinc-500 text-center mt-4">
+            Skipped? Finish anytime from <strong>Teams</strong> (parent nav) or open the invite in
+            <strong>Notifications</strong>.
+        </p>
     </form>
 </div>
 {% endblock %}

@@ -358,8 +358,15 @@ def organization_players(request):
 
     organization = Organization.objects.filter(owner=request.user).first()
     if not organization:
-        messages.error(request, "No organization found. Create one first.")
-        return redirect('create_organization')
+        # Stay on Players with empty-state guidance (do not bounce to Org nav unexpectedly)
+        return render(request, "core/org_players.html", {
+            'organization': None,
+            'page_obj': None,
+            'total_players': 0,
+            'search_q': '',
+            'players_by_team': [],
+            'needs_organization': True,
+        })
 
     registrations_qs = PlayerRegistration.objects.filter(
         team_membership__team__organization=organization
@@ -540,16 +547,26 @@ def add_team_event(request):
         messages.error(request, "Only team owners can create team events.")
         return redirect('dashboard')
 
+    org = Organization.objects.filter(owner=request.user).first()
+    if not org:
+        messages.info(request, "Create your organization before adding events.")
+        return redirect('create_organization')
+
+    team_count = Team.objects.filter(organization=org).count()
+    player_count = PlayerRegistration.objects.filter(
+        team_membership__team__organization=org
+    ).count()
+    preselect_type = request.GET.get('type') or request.POST.get('event_type')
+
+    # Team events require at least one team
+    if preselect_type != 'training' and team_count == 0 and request.method == "GET":
+        # Allow form for training even with no teams; block plain "new event" without teams below after form
+        pass
+
     if request.method == "POST":
         form = TeamEventForm(request.POST, user=request.user)
         if form.is_valid():
             team_event = form.save(commit=False)
-
-            now = timezone.now()
-
-            #if team_event.start_time < now:
-                #messages.error(request, "Start time cannot be in the past.")
-                #return redirect('add_team_event')
 
             if team_event.start_time > team_event.end_time:
                 messages.error(request, "End time must be after start time.")
@@ -563,6 +580,30 @@ def add_team_event(request):
             # For training sessions, team is optional (sent to individual players)
             if team_event.event_type == 'training' and not team_event.team:
                 team_event.team = None
+
+            if team_event.event_type == 'team' and not team_event.team_id:
+                messages.error(request, "Choose a team for this event. Create a team first if you don't have one.")
+                return render(request, "core/add_team_event.html", {
+                    "form": form,
+                    "needs_team": team_count == 0,
+                    "needs_players": player_count == 0,
+                })
+
+            if team_event.event_type == 'team' and team_count == 0:
+                messages.error(request, "Create your first team before scheduling a team event.")
+                return redirect('create_team')
+
+            if team_event.event_type == 'training' and player_count == 0:
+                messages.error(
+                    request,
+                    "Add players to your organization before creating a training session. "
+                    "Invite families to a team first.",
+                )
+                return render(request, "core/add_team_event.html", {
+                    "form": form,
+                    "needs_team": team_count == 0,
+                    "needs_players": True,
+                })
 
             # === CONFLICT CHECK FOR TEAM (skip if no team for training) ===
             if team_event.team and has_conflict(team_event, team=team_event.team):
@@ -613,6 +654,25 @@ def add_team_event(request):
         else:
             messages.error(request, "Form has errors.")
     else:
+        # GET guards: team events need teams; training needs players
+        want_training = request.GET.get('type') == 'training'
+        if not want_training and team_count == 0:
+            messages.info(request, "Create your first team before scheduling a team event.")
+            return redirect('create_team')
+        if want_training and player_count == 0:
+            messages.info(
+                request,
+                "Invite families so you have players before creating a training session.",
+            )
+            # Still show guidance page via form context rather than hard-block forever
+            form = TeamEventForm(user=request.user)
+            form.fields['event_type'].initial = 'training'
+            return render(request, 'core/add_team_event.html', {
+                'form': form,
+                'needs_team': team_count == 0,
+                'needs_players': True,
+            })
+
         form = TeamEventForm(user=request.user)
         # Support preselect via ?team=123 from team_detail or dashboard CTAs
         preselect_team_id = request.GET.get('team')
@@ -626,7 +686,11 @@ def add_team_event(request):
         if preselect_type in ('team', 'training'):
             form.fields['event_type'].initial = preselect_type
 
-    return render(request, 'core/add_team_event.html', {'form': form})
+    return render(request, 'core/add_team_event.html', {
+        'form': form,
+        'needs_team': team_count == 0,
+        'needs_players': player_count == 0,
+    })
 
 
 @login_required
@@ -744,10 +808,46 @@ def select_players_for_training(request, event_id):
     context = {
         'team_event': team_event,
         'registrations': registrations,
+        'organization': organization,
+        'has_players': registrations.exists() if hasattr(registrations, 'exists') else bool(registrations),
     }
     return render(request, "core/training_player_selection.html", context)
 
 
+@login_required
+@require_POST
+def cancel_training_setup(request, event_id):
+    """Owner cancels training setup before invites — delete the draft training event."""
+    profile = _safe_get_user_profile(request)
+    if profile.role != "owner":
+        messages.error(request, "Only team owners can cancel training setup.")
+        return redirect('dashboard')
+    try:
+        team_event = TeamEvent.objects.get(
+            id=event_id,
+            created_by=request.user,
+            event_type='training',
+        )
+    except TeamEvent.DoesNotExist:
+        messages.error(request, "Training session not found.")
+        return redirect('event_list')
+
+    # Only delete if no parent has been invited / accepted yet
+    has_invites = TeamEventInvitation.objects.filter(team_event=team_event).exists()
+    has_accepted = TeamEventAttendance.objects.filter(
+        team_event=team_event, status='accepted'
+    ).exists()
+    if has_invites or has_accepted:
+        messages.error(
+            request,
+            "This training already has invites or responses. Delete it from the event page if needed.",
+        )
+        return redirect('team_event_detail', event_id=team_event.id)
+
+    name = team_event.name
+    team_event.delete()
+    messages.info(request, f"Training session '{name}' was canceled and removed.")
+    return redirect('event_list')
 
 
 
@@ -1765,11 +1865,6 @@ def login_view(request):
             # Rotate the CSRF token after login to invalidate any old tokens from cached forms
             from django.middleware.csrf import rotate_token
             rotate_token(request)
-            try:
-                if not user.is_staff and not user.profile.email_verified:
-                    return redirect('email_verification_sent')
-            except Profile.DoesNotExist:
-                pass
             return _safe_login_redirect(request, user)
 
         else:
@@ -1819,10 +1914,9 @@ def signup_view(request):
             # IMPORTANT FIX: Specify backend when using multiple auth backends
             login(request, user, backend='django.contrib.auth.backends.ModelBackend')
 
-            # Email verification required before onboarding / app use
-            from core.emails import send_email_verification
-            send_email_verification(user, request=request)
-            return redirect('email_verification_sent')
+            if user.profile.role == 'owner':
+                return redirect('owner_onboarding')
+            return redirect('setup_family')
     else:
         form = CustomUserCreationForm()
 
@@ -1831,57 +1925,33 @@ def signup_view(request):
 
 @login_required
 def email_verification_sent(request):
-    """Page shown after signup (or when middleware blocks unverified users)."""
+    """Legacy URL — email verification removed; send users into the app."""
     profile = _safe_get_user_profile(request)
-    if profile and profile.email_verified:
-        if profile.role == 'owner':
-            return redirect('owner_dashboard')
-        return redirect('dashboard')
-    return render(request, 'core/email_verification_sent.html', {'user': request.user})
+    if profile and profile.role == 'owner':
+        return redirect('owner_dashboard')
+    return redirect('dashboard')
 
 
 @login_required
-@rate_limit('resend_verification', limit=5, period=3600, by_user=True)
 def resend_verification(request):
-    if request.method != 'POST':
-        return redirect('email_verification_sent')
-    profile = _safe_get_user_profile(request)
-    if profile and profile.email_verified:
-        messages.info(request, "Your email is already verified.")
-        return redirect('dashboard')
-    from core.emails import send_email_verification
-    if send_email_verification(request.user, request=request):
-        messages.success(request, "Verification email sent. Check your inbox (and spam).")
-    else:
-        messages.error(request, "Could not send verification email. Try again later.")
-    return redirect('email_verification_sent')
+    """Legacy no-op — email verification removed."""
+    return redirect('dashboard')
 
 
-@rate_limit('verify_email', limit=20, period=3600)
 def verify_email(request, uidb64, token):
-    """Confirm email via signed link from the verification email."""
+    """Legacy verify links still land in the app (verification no longer required)."""
     from core.emails import user_from_uid_token
     user = user_from_uid_token(uidb64, token)
-    if user is None:
-        messages.error(request, "This verification link is invalid or has expired.")
-        return redirect('login')
-    try:
-        profile = user.profile
-    except Profile.DoesNotExist:
-        messages.error(request, "Account profile not found.")
-        return redirect('login')
-    profile.email_verified = True
-    profile.save(update_fields=['email_verified'])
-    # Log them in if not already
-    if not request.user.is_authenticated or request.user.pk != user.pk:
-        login(request, user, backend='django.contrib.auth.backends.ModelBackend')
-    messages.success(request, "Email verified. Welcome to Fusion!")
-    if profile.role == 'owner':
-        if not Organization.objects.filter(owner=user).exists():
-            return redirect('owner_onboarding')
-        return redirect('owner_dashboard')
-    if not profile.family_id:
-        return redirect('setup_family')
+    if user is not None:
+        try:
+            profile = user.profile
+            if not profile.email_verified:
+                profile.email_verified = True
+                profile.save(update_fields=['email_verified'])
+        except Profile.DoesNotExist:
+            pass
+        if not request.user.is_authenticated:
+            login(request, user, backend='django.contrib.auth.backends.ModelBackend')
     return redirect('dashboard')
 
 
@@ -1938,15 +2008,8 @@ def account_settings(request):
             profile.save(update_fields=['phone'])
 
         if email_changed:
-            profile.email_verified = False
+            profile.email_verified = True
             profile.save(update_fields=['email_verified'])
-            from core.emails import send_email_verification
-            send_email_verification(request.user, request=request)
-            messages.success(
-                request,
-                "Profile updated. Please verify your new email — we sent a confirmation link.",
-            )
-            return redirect('email_verification_sent')
 
         messages.success(request, "✅ Profile updated successfully!")
         return redirect('account_settings')
@@ -2375,7 +2438,11 @@ def owner_onboarding(request):
     if profile.role != "owner":
         messages.error(request, "This page is for owners only.")
         return redirect('dashboard')
-    return render(request, "core/owner_onboarding.html")
+    if Organization.objects.filter(owner=request.user).exists():
+        return redirect('owner_dashboard')
+    # POST handled by create_organization form action on the template
+    form = OrganizationForm()
+    return render(request, "core/owner_onboarding.html", {'form': form})
 
 
 #ALL THINGS INVITE RELATED. FOR PARENT TO PARENT INVITE/REQUEST AS WELL AS TEAM TO PARENT AND PARENT TO TEAM INVITE/REQUEST
@@ -3859,15 +3926,16 @@ def select_kids_for_team_roster(request, invite_id):
         if not selected_kid_ids:
             messages.error(request, "Please select at least one kid.")
         else:
+            added_kids = []
             for kid_id in selected_kid_ids:
                 try:
                     kid = Kid.objects.get(id=kid_id, family=user_family)
-                    # Extra safety: don't re-register
                     if not PlayerRegistration.objects.filter(team_membership=membership, kid=kid).exists():
                         PlayerRegistration.objects.create(
-                            team_membership=membership, 
-                            kid=kid
+                            team_membership=membership,
+                            kid=kid,
                         )
+                        added_kids.append(kid)
                 except Kid.DoesNotExist:
                     continue
 
@@ -3875,14 +3943,48 @@ def select_kids_for_team_roster(request, invite_id):
             invite.status = "accepted"
             invite.save()
 
+            # Notify owner (in-app + email) when parent finishes roster selection
+            owner = (
+                invite.team.organization.owner
+                if invite.team_id and getattr(invite.team, 'organization_id', None)
+                else None
+            )
+            if owner and owner != request.user:
+                parent_label = request.user.get_full_name() or request.user.username
+                if added_kids:
+                    names = ", ".join(
+                        f"{k.first_name} {k.last_name}".strip() for k in added_kids
+                    )
+                    msg = (
+                        f"{parent_label} accepted your invite and added to "
+                        f"{invite.team.name}: {names}."
+                    )
+                else:
+                    msg = (
+                        f"{parent_label} accepted your invite to {invite.team.name}."
+                    )
+                notify_user(
+                    user=owner,
+                    title=f"Roster Updated: {invite.team.name}",
+                    message=msg,
+                    notification_type='roster_request',
+                    extra_data={
+                        'team_id': invite.team.id,
+                        'invite_id': invite.id,
+                        'action': 'roster_accepted_by_parent',
+                        'sender_id': request.user.id,
+                    },
+                )
+
             messages.success(request, "Kids successfully added to the team!")
-            return redirect('dashboard')
+            return redirect('parent_teams')
 
     # GET request - show the form
     context = {
         'invite': invite,
         'kids': eligible_kids,
         'team': invite.team,
+        'from_onboarding': request.GET.get('from') == 'onboarding',
     }
     return render(request, "core/select_kids_for_team_roster.html", context)
 
@@ -4339,8 +4441,11 @@ def create_organization(request):
             organization.owner = request.user          # Important: Set current user as owner
             organization.save()
             
-            messages.success(request, f"Organization '{organization.name}' created successfully! Now create your first team.")
-            return redirect('team_list')
+            messages.success(
+                request,
+                f"Organization '{organization.name}' created. Next: create a team, then invite families.",
+            )
+            return redirect('create_team')
     else:
         form = OrganizationForm()
 
@@ -4405,7 +4510,10 @@ def my_organization(request):
     try:
         organization = Organization.objects.get(owner=request.user)
     except Organization.DoesNotExist:
-        messages.error(request, "You don't have an organization yet.")
+        messages.info(
+            request,
+            "Create an organization first to use Teams, Players, and events.",
+        )
         return redirect('create_organization')
 
     # Delegate to details view logic for consistent stats

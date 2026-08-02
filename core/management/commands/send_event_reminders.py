@@ -55,7 +55,7 @@ class Command(BaseCommand):
                 start_time__gt=now,
                 start_time__lte=window_end,
             )
-            .select_related('team', 'created_by')
+            .select_related('team', 'team__organization', 'team__organization__owner', 'created_by')
             .order_by('start_time')
         )
         sent = 0
@@ -103,6 +103,44 @@ class Command(BaseCommand):
                         'extra_data': {
                             'team_event_id': event.id,
                             'action': 'reminder',
+                        },
+                    },
+                )
+                if created:
+                    sent += 1
+
+            # Also remind the owner/organizer (not just parents)
+            owner = None
+            try:
+                if event.team_id and event.team.organization_id:
+                    owner = event.team.organization.owner
+            except Exception:
+                owner = None
+            if owner is None:
+                owner = event.created_by
+            if owner and owner.id not in parents:
+                accepted_count = TeamEventAttendance.objects.filter(
+                    team_event=event, status='accepted'
+                ).count()
+                title = f"Reminder: {event.name}"
+                message = (
+                    f"Your event '{event.name}' is coming up {when}{place}. "
+                    f"{accepted_count} player(s) accepted so far."
+                )
+                if dry_run:
+                    self.stdout.write(f"[dry-run] team event id={event.id} -> owner={owner.pk}")
+                    sent += 1
+                    continue
+                _, created = notify_user_get_or_create(
+                    user=owner,
+                    notification_type='team_event_reminder',
+                    extra_data__team_event_id=event.id,
+                    defaults={
+                        'title': title,
+                        'message': message,
+                        'extra_data': {
+                            'team_event_id': event.id,
+                            'action': 'reminder_owner',
                         },
                     },
                 )

@@ -4,6 +4,18 @@
 
 <div class="min-w-0 overflow-x-hidden pb-4">
 
+{% if needs_organization %}
+<div class="max-w-lg mx-auto px-4 py-12 text-center space-y-4">
+    <h1 class="text-xl font-bold text-gray-900">Create your organization first</h1>
+    <p class="text-sm text-gray-600">Players are listed by organization. Set up your org, then teams and roster invites.</p>
+    <a href="{% url 'create_organization' %}"
+       class="inline-flex items-center justify-center px-5 py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold">
+        Create organization
+    </a>
+    <p class="text-xs text-gray-500">Teams works the same way once your organization exists.</p>
+</div>
+{% else %}
+
 {# ===================== MOBILE (< lg) — unchanged ===================== #}
 <div class="lg:hidden">
     <section class="players-toolbar-band relative left-1/2 -translate-x-1/2 w-screen max-w-[100vw] bg-gradient-to-b from-gray-100/55 via-gray-50/45 to-gray-100/40 pt-3 pb-3 sm:pt-4 sm:pb-4 border-y border-gray-200/35 shadow-[inset_0_1px_6px_rgba(0,0,0,0.02)]">
@@ -361,4 +373,5 @@
         transform: translateY(-1px);
     }
 </style>
+{% endif %}
 {% endblock %}
