@@ -6,15 +6,19 @@ Run on a schedule (recommended hourly or daily on Railway cron):
     python manage.py send_event_reminders
 
 Each parent is reminded once per team event (deduped via notification type + event id).
+Owners/organizers are reminded separately (also once per event).
 """
 from datetime import timedelta
 
+from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand
 from django.db.models import Q
 from django.utils import timezone
 
 from core.models import Event, Notification, TeamEvent, TeamEventAttendance
-from core.notifications import notify_user_get_or_create
+from core.notifications import notify_user, notify_user_get_or_create
+
+User = get_user_model()
 
 
 class Command(BaseCommand):
@@ -48,6 +52,36 @@ class Command(BaseCommand):
                 f"window={hours}h, dry_run={dry_run}"
             )
         )
+
+    def _already_reminded(self, user_id, event_id):
+        """True if this user already has a reminder notification for this team event."""
+        return Notification.objects.filter(
+            user_id=user_id,
+            notification_type='team_event_reminder',
+        ).filter(
+            Q(extra_data__team_event_id=event_id)
+            | Q(extra_data__team_event_id=str(event_id))
+        ).exists()
+
+    def _resolve_owner(self, event):
+        """Org owner for team-linked events, else created_by. Fresh User row with email."""
+        owner_id = None
+        try:
+            if event.team_id:
+                owner_id = (
+                    TeamEvent.objects.filter(pk=event.pk)
+                    .values_list('team__organization__owner_id', flat=True)
+                    .first()
+                )
+        except Exception:
+            owner_id = None
+        if not owner_id:
+            owner_id = event.created_by_id
+        if not owner_id:
+            return None
+        return User.objects.filter(pk=owner_id).only(
+            'id', 'email', 'username', 'first_name', 'last_name'
+        ).first()
 
     def _remind_team_events(self, now, window_end, dry_run):
         events = (
@@ -90,62 +124,81 @@ class Command(BaseCommand):
                     f"Players: {kids_str}."
                 )
                 if dry_run:
-                    self.stdout.write(f"[dry-run] team event id={event.id} -> user={user.pk}")
+                    self.stdout.write(
+                        f"[dry-run] parent event_id={event.id} user={user.pk} email={user.email!r}"
+                    )
                     sent += 1
                     continue
-                _, created = notify_user_get_or_create(
+                if self._already_reminded(user.id, event.id):
+                    continue
+                notify_user(
                     user=user,
+                    title=title,
+                    message=message,
                     notification_type='team_event_reminder',
-                    extra_data__team_event_id=event.id,
-                    defaults={
-                        'title': title,
-                        'message': message,
-                        'extra_data': {
-                            'team_event_id': event.id,
-                            'action': 'reminder',
-                        },
+                    extra_data={
+                        'team_event_id': event.id,
+                        'action': 'reminder',
                     },
                 )
-                if created:
-                    sent += 1
+                sent += 1
 
-            # Also remind the owner/organizer (not just parents)
-            owner = None
-            try:
-                if event.team_id and event.team.organization_id:
-                    owner = event.team.organization.owner
-            except Exception:
-                owner = None
-            if owner is None:
-                owner = event.created_by
-            if owner and owner.id not in parents:
-                accepted_count = TeamEventAttendance.objects.filter(
-                    team_event=event, status='accepted'
-                ).count()
-                title = f"Reminder: {event.name}"
-                message = (
-                    f"Your event '{event.name}' is coming up {when}{place}. "
-                    f"{accepted_count} player(s) accepted so far."
+            # Always attempt owner/organizer reminder (separate from parent list)
+            owner = self._resolve_owner(event)
+            if not owner:
+                self.stdout.write(
+                    self.style.WARNING(
+                        f"event_id={event.id} name={event.name!r}: no owner/created_by found"
+                    )
                 )
-                if dry_run:
-                    self.stdout.write(f"[dry-run] team event id={event.id} -> owner={owner.pk}")
-                    sent += 1
-                    continue
-                _, created = notify_user_get_or_create(
-                    user=owner,
-                    notification_type='team_event_reminder',
-                    extra_data__team_event_id=event.id,
-                    defaults={
-                        'title': title,
-                        'message': message,
-                        'extra_data': {
-                            'team_event_id': event.id,
-                            'action': 'reminder_owner',
-                        },
-                    },
+                continue
+
+            if self._already_reminded(owner.id, event.id):
+                self.stdout.write(
+                    f"event_id={event.id}: owner user_id={owner.id} already reminded — skip"
                 )
-                if created:
-                    sent += 1
+                continue
+
+            accepted_count = TeamEventAttendance.objects.filter(
+                team_event=event, status='accepted'
+            ).count()
+            title = f"Reminder: {event.name}"
+            message = (
+                f"Your event '{event.name}' is coming up {when}{place}. "
+                f"{accepted_count} player(s) accepted so far."
+            )
+            owner_email = (owner.email or '').strip()
+            if dry_run:
+                self.stdout.write(
+                    f"[dry-run] owner event_id={event.id} user_id={owner.id} email={owner_email!r}"
+                )
+                sent += 1
+                continue
+
+            if not owner_email:
+                self.stdout.write(
+                    self.style.WARNING(
+                        f"event_id={event.id}: owner user_id={owner.id} username={owner.username!r} "
+                        f"has EMPTY email — in-app only if we create notif; skipping email path"
+                    )
+                )
+            else:
+                self.stdout.write(
+                    f"event_id={event.id}: sending owner reminder user_id={owner.id} to={owner_email}"
+                )
+
+            # Use notify_user (always creates + attempts email) after explicit dedupe above
+            notify_user(
+                user=owner,
+                title=title,
+                message=message,
+                notification_type='team_event_reminder',
+                extra_data={
+                    'team_event_id': event.id,
+                    'action': 'reminder_owner',
+                },
+            )
+            sent += 1
         return sent
 
     def _remind_personal_events(self, now, window_end, dry_run):
@@ -181,7 +234,6 @@ class Command(BaseCommand):
                     self.stdout.write(f"[dry-run] personal event id={event.id} -> user={user.pk}")
                     sent += 1
                     continue
-                # Use general + extra_data event_id for personal (no dedicated type in choices required)
                 already = Notification.objects.filter(
                     user=user,
                     notification_type='general',
@@ -190,7 +242,6 @@ class Command(BaseCommand):
                 ).exists()
                 if already:
                     continue
-                from core.notifications import notify_user
                 notify_user(
                     user=user,
                     title=title,
