@@ -223,10 +223,10 @@
                         </div>
                         <div class="flex-1 min-w-0">
                             <div class="text-sm font-semibold text-gray-900 group-hover:text-blue-600 transition">Review Requests</div>
-                            <div class="text-xs text-gray-500 truncate">Roster requests &amp; pending invites</div>
+                            <div class="text-xs text-gray-500 truncate">Incoming roster join requests</div>
                         </div>
-                        {% if pending_roster_requests or pending_invites %}
-                        <span class="flex-shrink-0 min-w-[1.25rem] h-5 px-1.5 flex items-center justify-center text-[10px] font-bold bg-orange-500 text-white rounded-full">{{ pending_roster_requests|add:pending_invites }}</span>
+                        {% if pending_roster_requests %}
+                        <span class="flex-shrink-0 min-w-[1.25rem] h-5 px-1.5 flex items-center justify-center text-[10px] font-bold bg-orange-500 text-white rounded-full">{{ pending_roster_requests }}</span>
                         {% endif %}
                     </a>
                     <a href="{% url 'org_players' %}" class="panel-card-dof quick-action-item flex items-center gap-3 px-4 py-3.5 rounded-2xl group">

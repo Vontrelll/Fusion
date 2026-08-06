@@ -243,14 +243,11 @@ def owner_dashboard(request):
             team_membership__team=team
         ).count()
 
-    pending_requests = Invite.objects.filter(receiver=request.user,status="pending").count()
-
-    # NEW: split pending for Action Center (roster requests incoming to owner, invites sent by owner)
+    # Review Requests badge: only count incoming roster join requests that need owner action.
+    # Do NOT count outgoing team_sent_invite (owner-to-parent invites) — those wait on the parent
+    # and never appear in the owner's notifications inbox, which caused a false badge count.
     pending_roster_requests = Invite.objects.filter(
         receiver=request.user, status="pending", invite_type="team_join_request"
-    ).count()
-    pending_invites = Invite.objects.filter(
-        sender=request.user, status="pending", invite_type="team_sent_invite"
     ).count()
 
     # Dynamic total players from actual registrations - UPDATED for unique/deduped players at org level
@@ -331,9 +328,7 @@ def owner_dashboard(request):
         'total_teams': len(teams),
         'total_players': total_players,
         'num_families': num_families,
-        'pending_requests': pending_requests,  
         'pending_roster_requests': pending_roster_requests,
-        'pending_invites': pending_invites,
         'my_teams': teams,
         'tomorrow_events': tomorrow_events,
         'upcoming_count': upcoming_count,

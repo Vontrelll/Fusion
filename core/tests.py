@@ -360,6 +360,38 @@ class OrgTeamRosterTests(TestCase):
         self.assertEqual(resp.status_code, 302)
         self.assertFalse(PlayerRegistration.objects.filter(kid=self.kid, team_membership__team=self.team).exists())
 
+    def test_owner_review_requests_badge_ignores_outgoing_parent_invites(self):
+        """Outgoing team_sent_invite must not inflate Review Requests; only team_join_request does."""
+        self.client.login(username="owner1", password="testpass123")
+
+        # Owner invites a parent to the team (outgoing invite — parent must respond)
+        Invite.objects.create(
+            team=self.team,
+            sender=self.owner,
+            receiver=self.parent,
+            invite_type="team_sent_invite",
+            status="pending",
+        )
+
+        resp = self.client.get(reverse("owner_dashboard"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["pending_roster_requests"], 0)
+        # Badge should not show a count of 1 for an invite the owner themselves sent
+        self.assertNotContains(resp, 'bg-orange-500 text-white rounded-full">1')
+
+        # Incoming join request from parent should count
+        Invite.objects.create(
+            team=self.team,
+            sender=self.parent,
+            receiver=self.owner,
+            invite_type="team_join_request",
+            status="pending",
+        )
+        resp = self.client.get(reverse("owner_dashboard"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["pending_roster_requests"], 1)
+        self.assertContains(resp, 'bg-orange-500 text-white rounded-full">1')
+
 
 # =============================================================================
 # TEAM EVENT + INVITATION + ATTENDANCE TESTS
